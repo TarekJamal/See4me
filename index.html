@@ -170,6 +170,7 @@
         الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).
       </small>
       <button type="button" id="thrHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 شرح عتبة الثقة</button>
+      <button type="button" id="voiceHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات صوت عربي</button>
       <label for="rate">سرعة النطق</label>
       <input type="range" id="rate" min="0.7" max="1.6" step="0.1" value="1.0">
       <div class="toggle"><input type="checkbox" id="describePos" checked> <label for="describePos">وصف الموقع</label></div>
@@ -250,6 +251,7 @@
   let frameCount = 0;
   let fpsTimer = performance.now();
   let muted = false;
+  let warnedNoVoice = false;
   let recent = new Map();
   const RECENT_TTL = 7000;
   let tesseractLoaded = false;
@@ -310,6 +312,13 @@
   function speak(text, priority) {
     if (muted) return;
     if (!("speechSynthesis" in window)) return;
+    if (langSel.value.startsWith("ar") && !hasVoiceFor(langSel.value) && !warnedNoVoice) {
+      warnedNoVoice = true;
+      const u = new SpeechSynthesisUtterance("Arabic voice not installed. Please download it from system settings.");
+      u.lang = "en-US";
+      window.speechSynthesis.speak(u);
+      return;
+    }
     if (priority) window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = langSel.value;
@@ -717,6 +726,12 @@
       };
       recognition.onerror = (e) => {
         console.error("SR error", e.error);
+        if (e.error === "language-not-supported" && recognition.lang !== "en-US") {
+          speak("العربية غير مدعومة في التعرف الصوتي. التبديل إلى الإنجليزية.", true);
+          recognition.lang = "en-US";
+          try { recognition.start(); } catch (x) {}
+          return;
+        }
         if (e.error === "not-allowed" || e.error === "service-not-allowed") {
           speak("الأوامر الصوتية تتطلب إذن الميكروفون. فعّلها في إعدادات المتصفح.", true);
           voiceCmds.checked = false;
@@ -778,6 +793,30 @@
   }
   langSel.addEventListener("change", updateAriaLabels);
   updateAriaLabels();
+
+  function hasVoiceFor(lang) {
+    const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+    const code = lang.split("-")[0];
+    return voices.some(v => v.lang === lang || v.lang.startsWith(code));
+  }
+  function updateVoiceStatus() {
+    const badge = document.getElementById("voiceBadge");
+    const ok = hasVoiceFor(langSel.value);
+    badge.textContent = ok ? "صوت: متوفر" : "صوت: غير متوفر";
+    badge.className = "badge " + (ok ? "ok" : "warn");
+  }
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.onvoiceschanged = () => { updateVoiceStatus(); };
+  }
+  langSel.addEventListener("change", updateVoiceStatus);
+  updateVoiceStatus();
+
+  document.getElementById("voiceHelp").addEventListener("click", () => {
+    const msg = langSel.value.startsWith("ar")
+      ? "للحصول على صوت عربي: في Android، الإعدادات → Google → Text-to-speech → تثبيت بيانات الصوت → العربية. في iPhone، الإعدادات → إمكانية الوصول → المحتوى الملفوظ → الأصوات → العربية → تحميل."
+      : "To get an Arabic voice: Android: Settings → Google → Text-to-speech → Install voice data → Arabic. iPhone: Settings → Accessibility → Spoken Content → Voices → Arabic → Download.";
+    speak(msg, true);
+  });
 
   // auto-start
   autoStart.addEventListener("change", () => {
