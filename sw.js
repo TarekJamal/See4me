@@ -1,4 +1,4 @@
-const CACHE = "see4me-v9";
+const CACHE = "see4me-v13";
 const ASSETS = ["/index.html", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (e) => {

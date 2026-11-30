@@ -186,6 +186,14 @@
       <div class="toggle"><input type="checkbox" id="largeText"> <label for="largeText">نص كبير</label></div>
       <div class="toggle"><input type="checkbox" id="highContrast"> <label for="highContrast">تباين عالي</label></div>
       <div class="toggle"><input type="checkbox" id="autoStart"> <label for="autoStart">بدء تلقائي عند الفتح</label></div>
+      <label for="emNum">رقم طوارئ</label>
+      <input type="tel" id="emNum" value="112" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
+      <label>جهات اتصال طوارئ (اختياري)</label>
+      <input type="text" id="c1name" placeholder="اسم 1" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
+      <input type="tel" id="c1phone" placeholder="هاتف 1" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
+      <input type="text" id="c2name" placeholder="اسم 2" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
+      <input type="tel" id="c2phone" placeholder="هاتف 2" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
+      <div class="toggle"><input type="checkbox" id="liveLoc"> <label for="liveLoc">مشاركة موقع حي (كل 30s)</label></div>
     </div>
 
     <div class="toolbar-side" role="toolbar" aria-label="التحكم">
@@ -195,6 +203,7 @@
       <button id="ocrBtn" aria-label="قراءة نص" title="قراءة نص">🔤<br><small>نص</small></button>
       <button id="colorBtn" aria-label="كشف اللون" title="كشف اللون">🎨<br><small>لون</small></button>
       <button id="sosBtn" aria-label="طوارئ" class="danger" title="طوارئ">🆘<br><small>SOS</small></button>
+      <button id="callBtn" aria-label="اتصال طوارئ" class="danger" title="اتصال">📞<br><small>اتصال</small></button>
       <button id="muteBtn" aria-label="كتم/تفعيل الصوت" title="كتم">🔇<br><small>كتم</small></button>
       <button id="installBtn" aria-label="تثبيت البرنامج" hidden title="تثبيت">⬇️<br><small>تثبيت</small></button>
       <button id="settingsToggle" aria-label="إظهار/إخفاء الإعدادات" aria-expanded="true" title="إعدادات">⚙️<br><small>إعدادات</small></button>
@@ -366,6 +375,7 @@
   }
 
   async function start() {
+    if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(100); else beep(700, 80); }
     speak("جاري بدء الكاميرا.", true);
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -404,6 +414,7 @@
   }
 
   function stop() {
+    if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([50, 50, 50]); else beep(500, 60); }
     running = false;
     if (rafId) cancelAnimationFrame(rafId);
     if (stream) stream.getTracks().forEach(t => t.stop());
@@ -591,6 +602,7 @@
       const { data } = await tesseractWorker.recognize(canvas);
       const text = (data.text || "").trim();
       if (text) {
+        if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80, 40, 80]); else beep(900, 80); }
         addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 ${text}</span>`);
         speak("النص: " + text, true);
       } else {
@@ -682,22 +694,123 @@
   function sos() {
     if (!navigator.geolocation) {
       speak("تحديد الموقع غير مدعوم في هذا المتصفح.", true);
+      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([200,100,200]); else beep(880,150); }
       return;
     }
     speak("جاري تحديد موقعك...", true);
     navigator.geolocation.getCurrentPosition((pos) => {
       const lat = pos.coords.latitude.toFixed(6);
       const lon = pos.coords.longitude.toFixed(6);
+      const mapsUrl = "https://maps.google.com/?q=" + lat + "," + lon;
       speak("تم تحديد موقعك. latitude " + lat + ", longitude " + lon + ".", true);
-      const msg = encodeURIComponent("See4Me SOS — موقعي: https://maps.google.com/?q=" + lat + "," + lon);
-      const url = "https://wa.me/?text=" + msg;
-      try { window.open(url, "_blank"); } catch (e) {}
+      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([100,50,100]); else beep(700,80); }
+      const emNum = (document.getElementById("emNum").value || "112").trim();
+      const textMsg = "See4Me SOS — موقعي: " + mapsUrl;
+      // 1) Web Share API (best on mobile)
+      if (navigator.share) {
+        navigator.share({ title: "See4Me SOS", text: textMsg, url: mapsUrl })
+          .catch(() => { tryWhatsAppOrSMS(); });
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 SOS: ${lat}, ${lon} (shared)</span>`);
+        return;
+      }
+      tryWhatsAppOrSMS();
+      function tryWhatsAppOrSMS() {
+        const msg = encodeURIComponent(textMsg);
+        const contacts = getContacts();
+        const targets = contacts.length ? contacts : [{ name: "طوارئ", phone: emNum }];
+        const waUrl = "https://wa.me/?text=" + msg;
+        let opened = null;
+        try { opened = window.open(waUrl, "_blank"); } catch (e) { opened = null; }
+        if (!opened) {
+          // Fallback to SMS to all contacts
+          targets.forEach((c, i) => {
+            setTimeout(() => {
+              try { window.location.href = "sms:" + c.phone + "?body=" + msg; } catch (e) {}
+            }, i * 1200);
+          });
+          if (targets.length === 0) speak("افتح WhatsApp أو الرسائل يدوياً وشارك: " + mapsUrl, true);
+        }
+      }
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 SOS: ${lat}, ${lon}</span>`);
     }, (err) => {
-      speak("تعذر تحديد الموقع: " + err.message, true);
-    }, { enableHighAccuracy: true, timeout: 10000 });
+      let m = err.message;
+      if (err.code === 1) m = "تم رفض إذن الموقع. فعّله في إعدادات المتصفح.";
+      else if (err.code === 2) m = "الموقع غير متاح.";
+      else if (err.code === 3) m = "انتهت مهلة تحديد الموقع.";
+      speak("تعذر تحديد الموقع: " + m, true);
+      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([300,100,300]); else beep(400,200); }
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 خطأ: ${m}</span>`);
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
   }
   document.getElementById("sosBtn").addEventListener("click", sos);
+
+  document.getElementById("callBtn").addEventListener("click", () => {
+    const num = (document.getElementById("emNum").value || "112").trim();
+    if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(200); else beep(700, 120); }
+    speak("جاري الاتصال بـ " + num, true);
+    try { window.location.href = "tel:" + num; } catch (e) {}
+  });
+
+  const emNumInput = document.getElementById("emNum");
+  try { const saved = localStorage.getItem("see4me_emnum"); if (saved) emNumInput.value = saved; } catch (e) {}
+  emNumInput.addEventListener("change", () => {
+    try { localStorage.setItem("see4me_emnum", emNumInput.value.trim()); } catch (e) {}
+  });
+
+  // Contacts persistence
+  const contactFields = ["c1name","c1phone","c2name","c2phone"];
+  contactFields.forEach((id) => {
+    const el = document.getElementById(id);
+    try { const v = localStorage.getItem("see4me_" + id); if (v) el.value = v; } catch (e) {}
+    el.addEventListener("change", () => {
+      try { localStorage.setItem("see4me_" + id, el.value.trim()); } catch (e) {}
+    });
+  });
+
+  function getContacts() {
+    const list = [];
+    for (let i = 1; i <= 2; i++) {
+      const name = (document.getElementById("c" + i + "name").value || "").trim();
+      const phone = (document.getElementById("c" + i + "phone").value || "").trim();
+      if (phone) list.push({ name: name || ("جهة " + i), phone });
+    }
+    return list;
+  }
+
+  // Live location sharing
+  let watchId = null;
+  let liveTimer = null;
+  const liveLoc = document.getElementById("liveLoc");
+  function startLiveLoc() {
+    if (!navigator.geolocation) { speak("تحديد الموقع غير مدعوم.", true); liveLoc.checked = false; return; }
+    if (watchId !== null) return;
+    speak("بدأ مشاركة الموقع الحي. سأنطق موقعك كل 30 ثانية.", true);
+    if (vibrate.checked && navigator.vibrate) navigator.vibrate([100,50,100]);
+    watchId = navigator.geolocation.watchPosition((pos) => {
+      const lat = pos.coords.latitude.toFixed(6);
+      const lon = pos.coords.longitude.toFixed(6);
+      // speak every 30s handled by timer; store latest
+      window.__lastLoc = { lat, lon };
+    }, (err) => {
+      speak("تعذر تحديد الموقع: " + err.message, true);
+    }, { enableHighAccuracy: true, maximumAge: 10000 });
+    liveTimer = setInterval(() => {
+      if (window.__lastLoc) {
+        const { lat, lon } = window.__lastLoc;
+        speak("موقعك الحالي: latitude " + lat + ", longitude " + lon + ".", true);
+      }
+    }, 30000);
+  }
+  function stopLiveLoc() {
+    if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+    speak("تم إيقاف مشاركة الموقع الحي.", true);
+  }
+  liveLoc.addEventListener("change", () => {
+    if (liveLoc.checked) startLiveLoc(); else stopLiveLoc();
+    try { localStorage.setItem("see4me_liveloc", liveLoc.checked ? "1" : "0"); } catch (e) {}
+  });
+  try { if (localStorage.getItem("see4me_liveloc") === "1") { liveLoc.checked = true; setTimeout(() => startLiveLoc(), 1000); } } catch (e) {}
 
   // Voice commands
   let recognition = null;
@@ -757,7 +870,7 @@
   const I18N = {
     "ar-SA": {
       start: "ابدأ التحليل", stop: "إيقاف", snap: "وصف الآن", ocr: "قراءة نص",
-      color: "كشف اللون", sos: "طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
+      color: "كشف اللون", sos: "طوارئ", call: "اتصال طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
       settings: "إظهار أو إخفاء الإعدادات", thrHelp: "شرح عتبة الثقة",
       muteOn: "🔇 كتم", muteOff: "🔊 صوت",
       thrText: "الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).",
@@ -765,7 +878,7 @@
     },
     "en-US": {
       start: "Start analysis", stop: "Stop", snap: "Describe now", ocr: "Read text",
-      color: "Detect color", sos: "Emergency", mute: "Mute or unmute", install: "Install app",
+      color: "Detect color", sos: "Emergency", call: "Emergency call", mute: "Mute or unmute", install: "Install app",
       settings: "Show or hide settings", thrHelp: "Explain confidence threshold",
       muteOn: "🔇 Mute", muteOff: "🔊 Unmute",
       thrText: "Minimum detection accuracy. Higher = more precise (may miss things). Lower = more detections (may be wrong).",
@@ -773,7 +886,7 @@
     },
     "fr-FR": {
       start: "Démarrer l'analyse", stop: "Arrêter", snap: "Décrire maintenant", ocr: "Lire le texte",
-      color: "Détecter la couleur", sos: "Urgence", mute: "Muet ou son", install: "Installer l'application",
+      color: "Détecter la couleur", sos: "Urgence", call: "Appel d'urgence", mute: "Muet ou son", install: "Installer l'application",
       settings: "Afficher ou masquer les paramètres", thrHelp: "Expliquer le seuil de confiance",
       muteOn: "🔇 Muet", muteOff: "🔊 Son",
       thrText: "Précision minimale de détection. Plus haut = plus précis (peut manquer). Plus bas = plus de détections (peut se tromper).",
@@ -789,6 +902,7 @@
     document.getElementById("ocrBtn").setAttribute("aria-label", l.ocr);
     document.getElementById("colorBtn").setAttribute("aria-label", l.color);
     document.getElementById("sosBtn").setAttribute("aria-label", l.sos);
+    document.getElementById("callBtn").setAttribute("aria-label", l.call);
     document.getElementById("muteBtn").setAttribute("aria-label", l.mute);
     document.getElementById("installBtn").setAttribute("aria-label", l.install);
     document.getElementById("settingsToggle").setAttribute("aria-label", l.settings);
