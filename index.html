@@ -123,7 +123,15 @@
   body.high-contrast .badge { border: 2px solid #fff; }
 
   @media (max-width: 600px) {
-    .settings { width: 230px; }
+    .settings { width: 210px; top: 8px; left: 8px; }
+    .controls {
+      bottom: 8px; gap: 6px; padding: 0 6px;
+      flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start;
+    }
+    .controls button { font-size: 13px; padding: 8px 10px; min-width: 60px; }
+    .panel { bottom: 52px; max-height: 26%; }
+    .hud { top: 8px; right: 8px; gap: 4px; }
+    .badge { font-size: 10px; padding: 4px 8px; }
   }
 </style>
 </head>
@@ -141,6 +149,7 @@
       <span class="badge" id="statusBadge">جاهز</span>
       <span class="badge" id="fpsBadge">0 fps</span>
       <span class="badge" id="countBadge">0 كائن</span>
+      <span class="badge" id="voiceBadge">صوت: ...</span>
     </div>
 
     <div class="settings" role="region" aria-label="الإعدادات">
@@ -333,6 +342,7 @@
 
   async function loadModel() {
     setStatus("تحميل النموذج...", "");
+    speak("جاري تحميل النموذج.", true);
     announce("جاري تحميل نموذج الذكاء الاصطناعي");
     const base = modelSel.value === "lite" ? "lite_mobilenet_v2" : "mobilenet_v2";
     model = await cocoSsd.load({ base });
@@ -342,6 +352,7 @@
   }
 
   async function start() {
+    speak("جاري بدء الكاميرا.", true);
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
@@ -362,7 +373,11 @@
     video.addEventListener("loadedmetadata", resize);
     resize();
 
-    if (!model) await loadModel();
+    if (!model) {
+      await tf.setBackend("webgl");
+      await tf.ready();
+      await loadModel();
+    }
 
     document.getElementById("startBtn").disabled = true;
     document.getElementById("stopBtn").disabled = false;
@@ -391,11 +406,10 @@
 
   async function detectOnce(forceSpeakAll) {
     if (!model || !video.videoWidth) return;
-    const preds = await model.detect(video);
+    const thrValN = parseFloat(thr.value);
+    const preds = await model.detect(video, 10, thrValN);
     const W = overlay.width, H = overlay.height;
     ctx.clearRect(0, 0, W, H);
-
-    const thrValN = parseFloat(thr.value);
     const filtered = preds.filter(p => p.score >= thrValN);
 
     filtered.forEach(p => {
@@ -489,7 +503,7 @@
   async function loop() {
     if (!running) return;
     const now = performance.now();
-    if (now - lastDetect >= 130) {
+    if (now - lastDetect >= 100) {
       lastDetect = now;
       try { await detectOnce(false); } catch (e) { console.error(e); }
     }
@@ -631,6 +645,7 @@
   }
   function detectColor() {
     if (!running) { speak("ابدأ التحليل أولاً.", true); return; }
+    speak("جاري كشف اللون.", true);
     const c = document.createElement("canvas");
     c.width = video.videoWidth; c.height = video.videoHeight;
     const cx = c.getContext("2d");
