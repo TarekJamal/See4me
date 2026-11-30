@@ -65,10 +65,18 @@
   .badge.warn { border-color: #f59e0b; color: #f59e0b; }
   .badge.danger { border-color: var(--danger); color: var(--danger); }
 
-  .controls {
-    position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
-    display: flex; gap: 10px; z-index: 5; flex-wrap: wrap; justify-content: center;
+  .toolbar-side {
+    position: absolute; top: 50%; right: 10px; transform: translateY(-50%);
+    display: flex; flex-direction: column; gap: 8px; z-index: 7;
+    background: rgba(20,26,43,.6); backdrop-filter: blur(6px);
+    padding: 8px; border-radius: 14px; border: 1px solid #2a3558;
   }
+  .toolbar-side button {
+    width: 56px; height: 56px; padding: 4px; font-size: 22px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    line-height: 1; min-width: 56px;
+  }
+  .toolbar-side button span.label { font-size: 9px; margin-top: 2px; }
   button {
     background: var(--panel); color: var(--text);
     border: 1px solid #2a3558; border-radius: 12px;
@@ -83,8 +91,8 @@
   button:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
 
   .panel {
-    position: absolute; bottom: 78px; left: 12px; right: 12px;
-    max-height: 34%; overflow: auto;
+    position: absolute; bottom: 12px; left: 12px; right: 72px;
+    max-height: 30%; overflow: auto;
     background: rgba(20,26,43,.85); backdrop-filter: blur(8px);
     border: 1px solid #2a3558; border-radius: 14px;
     padding: 12px 14px; z-index: 4;
@@ -123,14 +131,11 @@
   body.high-contrast .badge { border: 2px solid #fff; }
 
   @media (max-width: 600px) {
-    .settings { width: 210px; top: 8px; left: 8px; }
-    .controls {
-      bottom: 8px; gap: 6px; padding: 0 6px;
-      flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start;
-    }
-    .controls button { font-size: 13px; padding: 8px 10px; min-width: 60px; }
-    .panel { bottom: 52px; max-height: 26%; }
-    .hud { top: 8px; right: 8px; gap: 4px; }
+    .settings { width: 190px; top: 8px; left: 8px; }
+    .toolbar-side { right: 6px; gap: 6px; padding: 6px; }
+    .toolbar-side button { width: 48px; height: 48px; font-size: 18px; }
+    .panel { bottom: 8px; left: 8px; right: 62px; max-height: 22%; }
+    .hud { top: 8px; right: 60px; gap: 4px; }
     .badge { font-size: 10px; padding: 4px 8px; }
   }
 </style>
@@ -183,16 +188,16 @@
       <div class="toggle"><input type="checkbox" id="autoStart"> <label for="autoStart">بدء تلقائي عند الفتح</label></div>
     </div>
 
-    <div class="controls" role="toolbar" aria-label="التحكم">
-      <button id="startBtn" class="primary" aria-label="ابدأ التحليل">▶ ابدأ</button>
-      <button id="stopBtn" class="danger" disabled aria-label="إيقاف">⏹ إيقاف</button>
-      <button id="snapBtn" disabled aria-label="وصف الآن">📸 وصف الآن</button>
-      <button id="ocrBtn" aria-label="قراءة نص">🔤 قراءة نص</button>
-      <button id="colorBtn" aria-label="كشف اللون">🎨 لون</button>
-      <button id="sosBtn" aria-label="طوارئ" class="danger">🆘 طوارئ</button>
-      <button id="muteBtn" aria-label="كتم/تفعيل الصوت">🔇 كتم</button>
-      <button id="installBtn" aria-label="تثبيت البرنامج" hidden>⬇️ تثبيت</button>
-      <button id="settingsToggle" aria-label="إظهار/إخفاء الإعدادات" aria-expanded="true">⚙️ إعدادات</button>
+    <div class="toolbar-side" role="toolbar" aria-label="التحكم">
+      <button id="startBtn" class="primary" aria-label="ابدأ التحليل" title="ابدأ">▶<br><small>ابدأ</small></button>
+      <button id="stopBtn" class="danger" disabled aria-label="إيقاف" title="إيقاف">⏹<br><small>إيقاف</small></button>
+      <button id="snapBtn" disabled aria-label="وصف الآن" title="وصف الآن">📸<br><small>وصف</small></button>
+      <button id="ocrBtn" aria-label="قراءة نص" title="قراءة نص">🔤<br><small>نص</small></button>
+      <button id="colorBtn" aria-label="كشف اللون" title="كشف اللون">🎨<br><small>لون</small></button>
+      <button id="sosBtn" aria-label="طوارئ" class="danger" title="طوارئ">🆘<br><small>SOS</small></button>
+      <button id="muteBtn" aria-label="كتم/تفعيل الصوت" title="كتم">🔇<br><small>كتم</small></button>
+      <button id="installBtn" aria-label="تثبيت البرنامج" hidden title="تثبيت">⬇️<br><small>تثبيت</small></button>
+      <button id="settingsToggle" aria-label="إظهار/إخفاء الإعدادات" aria-expanded="true" title="إعدادات">⚙️<br><small>إعدادات</small></button>
     </div>
 
     <div class="panel" id="panel" role="log" aria-live="polite" aria-label="سجل الاكتشافات">
@@ -546,7 +551,7 @@
   settingsToggle.addEventListener("click", () => {
     const hidden = settingsPanel.classList.toggle("hidden");
     settingsToggle.setAttribute("aria-expanded", String(!hidden));
-    settingsToggle.textContent = hidden ? "⚙️ إظهار" : "⚙️ إعدادات";
+    settingsToggle.innerHTML = hidden ? "⚙️<br><small>إظهار</small>" : "⚙️<br><small>إعدادات</small>";
     speak(hidden ? "تم إخفاء الإعدادات" : "تم إظهار الإعدادات", true);
   });
 
@@ -789,7 +794,8 @@
     document.getElementById("settingsToggle").setAttribute("aria-label", l.settings);
     document.getElementById("thrHelp").textContent = "🔊 " + l.thrHelp;
     document.getElementById("thrHelpText").textContent = l.thrText;
-    document.getElementById("muteBtn").textContent = muted ? l.muteOff : l.muteOn;
+    const muteLabel = muted ? l.muteOff : l.muteOn;
+    document.getElementById("muteBtn").innerHTML = muteLabel.split(" ")[0] + "<br><small>" + (muteLabel.split(" ")[1] || "") + "</small>";
   }
   langSel.addEventListener("change", updateAriaLabels);
   updateAriaLabels();
