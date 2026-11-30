@@ -94,7 +94,9 @@
     background: rgba(20,26,43,.85); backdrop-filter: blur(8px);
     border: 1px solid #2a3558; border-radius: 14px;
     padding: 12px; width: 270px;
+    transition: opacity .2s, transform .2s;
   }
+  .settings.hidden { opacity: 0; pointer-events: none; transform: translateY(-10px); }
   .settings label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
   .settings select, .settings input[type=range] { width: 100%; }
   .settings select { background: #0b0f1a; color: var(--text); border: 1px solid #2a3558; border-radius: 8px; padding: 6px; }
@@ -156,6 +158,7 @@
       <button id="snapBtn" disabled aria-label="وصف الآن">📸 وصف الآن</button>
       <button id="ocrBtn" aria-label="قراءة نص">🔤 قراءة نص</button>
       <button id="muteBtn" aria-label="كتم/تفعيل الصوت">🔇 كتم</button>
+      <button id="settingsToggle" aria-label="إظهار/إخفاء الإعدادات" aria-expanded="true">⚙️ إعدادات</button>
     </div>
 
     <div class="panel" id="panel" role="log" aria-live="polite" aria-label="سجل الاكتشافات">
@@ -458,6 +461,15 @@
     e.target.textContent = muted ? "🔊 صوت" : "🔇 كتم";
     if (muted) window.speechSynthesis.cancel();
     speak(muted ? "تم كتم الصوت" : "تم تفعيل الصوت", true);
+  });
+
+  const settingsPanel = document.querySelector(".settings");
+  const settingsToggle = document.getElementById("settingsToggle");
+  settingsToggle.addEventListener("click", () => {
+    const hidden = settingsPanel.classList.toggle("hidden");
+    settingsToggle.setAttribute("aria-expanded", String(!hidden));
+    settingsToggle.textContent = hidden ? "⚙️ إظهار" : "⚙️ إعدادات";
+    speak(hidden ? "تم إخفاء الإعدادات" : "تم إظهار الإعدادات", true);
   });
 
   // OCR
