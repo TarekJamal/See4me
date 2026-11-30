@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>See4Me — رؤية للجميع</title>
 <link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
 <meta name="theme-color" content="#4f8cff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root {
     --bg: #0b0f1a;
@@ -109,6 +113,13 @@
   }
 
   .empty { text-align: center; color: var(--muted); padding: 30px 10px; font-size: 14px; }
+  body.large-text { font-size: 125%; }
+  body.large-text button { font-size: 18px; padding: 14px 20px; }
+  body.large-text .badge { font-size: 14px; }
+  body.high-contrast { background: #000; color: #fff; }
+  body.high-contrast .settings, body.high-contrast .panel { background: #000; border: 2px solid #fff; }
+  body.high-contrast button { border: 2px solid #fff; }
+  body.high-contrast .badge { border: 2px solid #fff; }
 
   @media (max-width: 600px) {
     .settings { width: 230px; }
@@ -145,11 +156,19 @@
       </select>
       <label for="threshold">عتبة الثقة: <span id="thrVal">0.55</span></label>
       <input type="range" id="threshold" min="0.3" max="0.9" step="0.05" value="0.55">
+      <small style="color:var(--muted);font-size:11px;display:block;margin-top:2px">
+        الحد الأدنى لدقة الكشف. أعلى = fewer false positives (قد يفوت أشياء). أدنى = more detections (قد يخطئ).
+      </small>
+      <button type="button" id="thrHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 شرح عتبة الثقة</button>
       <label for="rate">سرعة النطق</label>
       <input type="range" id="rate" min="0.7" max="1.6" step="0.1" value="1.0">
       <div class="toggle"><input type="checkbox" id="describePos" checked> <label for="describePos">وصف الموقع</label></div>
       <div class="toggle"><input type="checkbox" id="speakNew" checked> <label for="speakNew">نطق الكائنات الجديدة فقط</label></div>
       <div class="toggle"><input type="checkbox" id="dangerAlert" checked> <label for="dangerAlert">تنبيه الاقتراب</label></div>
+      <div class="toggle"><input type="checkbox" id="vibrate" checked> <label for="vibrate">اهتزاز</label></div>
+      <div class="toggle"><input type="checkbox" id="voiceCmds"> <label for="voiceCmds">أوامر صوتية</label></div>
+      <div class="toggle"><input type="checkbox" id="largeText"> <label for="largeText">نص كبير</label></div>
+      <div class="toggle"><input type="checkbox" id="highContrast"> <label for="highContrast">تباين عالي</label></div>
     </div>
 
     <div class="controls" role="toolbar" aria-label="التحكم">
@@ -157,7 +176,10 @@
       <button id="stopBtn" class="danger" disabled aria-label="إيقاف">⏹ إيقاف</button>
       <button id="snapBtn" disabled aria-label="وصف الآن">📸 وصف الآن</button>
       <button id="ocrBtn" aria-label="قراءة نص">🔤 قراءة نص</button>
+      <button id="colorBtn" aria-label="كشف اللون">🎨 لون</button>
+      <button id="sosBtn" aria-label="طوارئ" class="danger">🆘 طوارئ</button>
       <button id="muteBtn" aria-label="كتم/تفعيل الصوت">🔇 كتم</button>
+      <button id="installBtn" aria-label="تثبيت البرنامج" hidden>⬇️ تثبيت</button>
       <button id="settingsToggle" aria-label="إظهار/إخفاء الإعدادات" aria-expanded="true">⚙️ إعدادات</button>
     </div>
 
@@ -230,8 +252,15 @@
   const describePos = document.getElementById("describePos");
   const speakNew = document.getElementById("speakNew");
   const dangerAlert = document.getElementById("dangerAlert");
+  const vibrate = document.getElementById("vibrate");
+  const voiceCmds = document.getElementById("voiceCmds");
+  const largeText = document.getElementById("largeText");
+  const highContrast = document.getElementById("highContrast");
 
   thr.addEventListener("input", () => thrVal.textContent = thr.value);
+  document.getElementById("thrHelp").addEventListener("click", () => {
+    speak("عتبة الثقة هي الحد الأدنى لدقة كشف جسم. قيمة 0.55 تعني أن النموذج يقبل فقط الأشياء التي يثق بها بنسبة 55 بالمئة أو أكثر. ارفع القيمة لتقليل الأخطاء، أو خفّضها للكشف عن المزيد.", true);
+  });
 
   function setStatus(text, kind) {
     statusBadge.textContent = text;
@@ -249,6 +278,21 @@
     div.innerHTML = html;
     logEl.prepend(div);
     while (logEl.children.length > 50) logEl.removeChild(logEl.lastChild);
+  }
+
+  let audioCtx = null;
+  function beep(freq, dur) {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.frequency.value = freq || 880;
+      o.type = "square";
+      g.gain.value = 0.15;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start();
+      setTimeout(() => { o.stop(); }, dur || 150);
+    } catch (e) {}
   }
 
   function speak(text, priority) {
@@ -386,16 +430,23 @@
 
     // danger alert: any very close object
     if (dangerAlert.checked) {
+      const veryClose = filtered.find(p => (p.bbox[2]*p.bbox[3])/(W*H) > 0.35);
       const close = filtered.find(p => {
         const a = (p.bbox[2]*p.bbox[3])/(W*H);
-        return a > 0.35;
+        return a > 0.15 && a <= 0.35;
       });
-      if (close) {
-        const name = labelOf(close.class);
+      if (veryClose) {
+        const name = labelOf(veryClose.class);
         speak("تنبيه! " + name + " قريب جداً أمامك.", true);
-        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-        setStatus("⚠️ " + name + " قريب", "danger");
+        if (vibrate.checked) {
+          if (navigator.vibrate) navigator.vibrate([400, 100, 400, 100, 400]);
+          else { beep(880, 150); setTimeout(() => beep(880, 150), 250); }
+        }
+        setStatus("⚠️ " + name + " قريب جداً", "danger");
         countBadge.className = "badge danger";
+      } else if (close && vibrate.checked) {
+        if (navigator.vibrate) navigator.vibrate(120);
+        else beep(660, 100);
       }
     }
 
@@ -472,6 +523,15 @@
     speak(hidden ? "تم إخفاء الإعدادات" : "تم إظهار الإعدادات", true);
   });
 
+  largeText.addEventListener("change", () => {
+    document.body.classList.toggle("large-text", largeText.checked);
+    speak(largeText.checked ? "تم تفعيل النص الكبير." : "تم تعطيل النص الكبير.", true);
+  });
+  highContrast.addEventListener("change", () => {
+    document.body.classList.toggle("high-contrast", highContrast.checked);
+    speak(highContrast.checked ? "تم تفعيل التباين العالي." : "تم تعطيل التباين العالي.", true);
+  });
+
   // OCR
   document.getElementById("ocrBtn").addEventListener("click", async () => {
     if (!running) {
@@ -513,6 +573,146 @@
   if ("speechSynthesis" in window) {
     window.speechSynthesis.onvoiceschanged = () => {};
   }
+
+  // PWA: service worker + install prompt
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch((e) => console.error("SW fail", e));
+  }
+  let deferredPrompt = null;
+  const installBtn = document.getElementById("installBtn");
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    installBtn.hidden = false;
+    speak("يمكن تثبيت البرنامج. اضغط زر تثبيت.", false);
+  });
+  installBtn.addEventListener("click", async () => {
+    if (!deferredPrompt) {
+      speak("لتثبيت البرنامج: افتح قائمة المتصفح (⋮) ثم 'إضافة إلى الشاشة الرئيسية' أو 'Install'.", true);
+      return;
+    }
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    deferredPrompt = null;
+    installBtn.hidden = true;
+    speak(outcome === "accepted" ? "تم تثبيت البرنامج." : "تم إلغاء التثبيت.", true);
+  });
+  window.addEventListener("appinstalled", () => {
+    installBtn.hidden = true;
+    speak("تم تثبيت See4Me بنجاح.", true);
+  });
+
+  // Color detection
+  const COLOR_NAMES = [
+    { name: "أحمر", r: 220, g: 40, b: 40 },
+    { name: "أخضر", r: 40, g: 180, b: 60 },
+    { name: "أزرق", r: 40, g: 80, b: 220 },
+    { name: "أصفر", r: 230, g: 220, b: 40 },
+    { name: "برتقالي", r: 230, g: 140, b: 30 },
+    { name: "بنفسجي", r: 140, g: 60, b: 200 },
+    { name: "وردي", r: 230, g: 120, b: 170 },
+    { name: "بني", r: 120, g: 70, b: 30 },
+    { name: "أسود", r: 20, g: 20, b: 20 },
+    { name: "أبيض", r: 240, g: 240, b: 240 },
+    { name: "رمادي", r: 130, g: 130, b: 130 },
+    { name: "فيروزي", r: 40, g: 180, b: 180 },
+  ];
+  function nearestColor(r, g, b) {
+    let best = COLOR_NAMES[0], min = Infinity;
+    for (const c of COLOR_NAMES) {
+      const d = (r-c.r)**2 + (g-c.g)**2 + (b-c.b)**2;
+      if (d < min) { min = d; best = c; }
+    }
+    return best.name;
+  }
+  function detectColor() {
+    if (!running) { speak("ابدأ التحليل أولاً.", true); return; }
+    const c = document.createElement("canvas");
+    c.width = video.videoWidth; c.height = video.videoHeight;
+    const cx = c.getContext("2d");
+    cx.drawImage(video, 0, 0);
+    // sample center 40x40
+    const size = 40;
+    const x = Math.max(0, (c.width - size) / 2 | 0);
+    const y = Math.max(0, (c.height - size) / 2 | 0);
+    const data = cx.getImageData(x, y, size, size).data;
+    let r=0,g=0,b=0,n=0;
+    for (let i=0;i<data.length;i+=4){ r+=data[i]; g+=data[i+1]; b+=data[i+2]; n++; }
+    r=Math.round(r/n); g=Math.round(g/n); b=Math.round(b/n);
+    const name = nearestColor(r,g,b);
+    speak("اللون في المنتصف: " + name, true);
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🎨 ${name} (RGB ${r},${g},${b})</span>`);
+  }
+  document.getElementById("colorBtn").addEventListener("click", detectColor);
+
+  // SOS
+  function sos() {
+    if (!navigator.geolocation) {
+      speak("تحديد الموقع غير مدعوم في هذا المتصفح.", true);
+      return;
+    }
+    speak("جاري تحديد موقعك...", true);
+    navigator.geolocation.getCurrentPosition((pos) => {
+      const lat = pos.coords.latitude.toFixed(6);
+      const lon = pos.coords.longitude.toFixed(6);
+      speak("تم تحديد موقعك. latitude " + lat + ", longitude " + lon + ".", true);
+      const msg = encodeURIComponent("See4Me SOS — موقعي: https://maps.google.com/?q=" + lat + "," + lon);
+      const url = "https://wa.me/?text=" + msg;
+      try { window.open(url, "_blank"); } catch (e) {}
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 SOS: ${lat}, ${lon}</span>`);
+    }, (err) => {
+      speak("تعذر تحديد الموقع: " + err.message, true);
+    }, { enableHighAccuracy: true, timeout: 10000 });
+  }
+  document.getElementById("sosBtn").addEventListener("click", sos);
+
+  // Voice commands
+  let recognition = null;
+  function handleVoiceCommand(text) {
+    const t = text.toLowerCase();
+    if (/ابدأ|start|begin/.test(t)) { if (!running) start(); }
+    else if (/إيقاف|stop|halt/.test(t)) { if (running) stop(); }
+    else if (/صف|describe|snapshot|وصف/.test(t)) { if (running) { recent.clear(); detectOnce(true); } }
+    else if (/اقرأ|read|ocr|نص/.test(t)) { document.getElementById("ocrBtn").click(); }
+    else if (/لون|color/.test(t)) { detectColor(); }
+    else if (/كتم|mute/.test(t)) { document.getElementById("muteBtn").click(); }
+    else if (/طوارئ|sos|emergency|help|مساعدة/.test(t)) { sos(); }
+    else if (/إعدادات|settings/.test(t)) { settingsToggle.click(); }
+    else { speak("لم أفهم الأمر: " + text, true); }
+  }
+  function setVoiceCommands(enabled) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      speak("الأوامر الصوتية غير مدعومة في هذا المتصفح.", true);
+      voiceCmds.checked = false;
+      return;
+    }
+    if (enabled) {
+      recognition = new SR();
+      recognition.lang = langSel.value;
+      recognition.continuous = true;
+      recognition.interimResults = false;
+      recognition.onresult = (e) => {
+        const last = e.results[e.results.length - 1];
+        if (last.isFinal) handleVoiceCommand(last[0].transcript);
+      };
+      recognition.onerror = (e) => {
+        console.error("SR error", e.error);
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          speak("الأوامر الصوتية تتطلب إذن الميكروفون. فعّلها في إعدادات المتصفح.", true);
+          voiceCmds.checked = false;
+          if (recognition) { try { recognition.stop(); } catch (x) {} recognition = null; }
+        }
+      };
+      recognition.onend = () => { if (voiceCmds.checked) { try { recognition.start(); } catch (e) {} } };
+      try { recognition.start(); speak("الأوامر الصوتية مفعلة. قل: ابدأ، إيقاف، صف، اقرأ، لون، كتم، طوارئ.", true); }
+      catch (e) { speak("تعذر تفعيل الأوامر الصوتية.", true); voiceCmds.checked = false; }
+    } else {
+      if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
+      speak("تم تعطيل الأوامر الصوتية.", true);
+    }
+  }
+  voiceCmds.addEventListener("change", () => setVoiceCommands(voiceCmds.checked));
 
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault(); if (running) stop(); else start(); }

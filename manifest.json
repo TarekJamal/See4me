@@ -3,10 +3,14 @@
   "short_name": "See4Me",
   "description": "رؤية الأشياء ووصفها بالصوت للمكفوفين",
   "start_url": "/index.html",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0b0f1a",
   "theme_color": "#4f8cff",
   "orientation": "portrait",
   "lang": "ar",
-  "dir": "rtl"
+  "dir": "rtl",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
 }
