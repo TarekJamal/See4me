@@ -78,6 +78,7 @@
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  #startBtn, #stopBtn { font-size: 18px; padding: 16px 28px; min-width: 120px; }
   button:disabled { opacity: .4; cursor: not-allowed; }
   button:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
 
@@ -156,8 +157,8 @@
       </select>
       <label for="threshold">عتبة الثقة: <span id="thrVal">0.55</span></label>
       <input type="range" id="threshold" min="0.3" max="0.9" step="0.05" value="0.55">
-      <small style="color:var(--muted);font-size:11px;display:block;margin-top:2px">
-        الحد الأدنى لدقة الكشف. أعلى = fewer false positives (قد يفوت أشياء). أدنى = more detections (قد يخطئ).
+      <small id="thrHelpText" style="color:var(--muted);font-size:11px;display:block;margin-top:2px">
+        الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).
       </small>
       <button type="button" id="thrHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 شرح عتبة الثقة</button>
       <label for="rate">سرعة النطق</label>
@@ -169,6 +170,7 @@
       <div class="toggle"><input type="checkbox" id="voiceCmds"> <label for="voiceCmds">أوامر صوتية</label></div>
       <div class="toggle"><input type="checkbox" id="largeText"> <label for="largeText">نص كبير</label></div>
       <div class="toggle"><input type="checkbox" id="highContrast"> <label for="highContrast">تباين عالي</label></div>
+      <div class="toggle"><input type="checkbox" id="autoStart"> <label for="autoStart">بدء تلقائي عند الفتح</label></div>
     </div>
 
     <div class="controls" role="toolbar" aria-label="التحكم">
@@ -256,10 +258,11 @@
   const voiceCmds = document.getElementById("voiceCmds");
   const largeText = document.getElementById("largeText");
   const highContrast = document.getElementById("highContrast");
+  const autoStart = document.getElementById("autoStart");
 
   thr.addEventListener("input", () => thrVal.textContent = thr.value);
   document.getElementById("thrHelp").addEventListener("click", () => {
-    speak("عتبة الثقة هي الحد الأدنى لدقة كشف جسم. قيمة 0.55 تعني أن النموذج يقبل فقط الأشياء التي يثق بها بنسبة 55 بالمئة أو أكثر. ارفع القيمة لتقليل الأخطاء، أو خفّضها للكشف عن المزيد.", true);
+    speak(L().thrSpeak, true);
   });
 
   function setStatus(text, kind) {
@@ -509,7 +512,8 @@
   document.getElementById("stopBtn").addEventListener("click", stop);
   document.getElementById("muteBtn").addEventListener("click", (e) => {
     muted = !muted;
-    e.target.textContent = muted ? "🔊 صوت" : "🔇 كتم";
+    const l = L();
+    e.target.textContent = muted ? l.muteOff : l.muteOn;
     if (muted) window.speechSynthesis.cancel();
     speak(muted ? "تم كتم الصوت" : "تم تفعيل الصوت", true);
   });
@@ -713,6 +717,62 @@
     }
   }
   voiceCmds.addEventListener("change", () => setVoiceCommands(voiceCmds.checked));
+
+  // i18n labels for TalkBack
+  const I18N = {
+    "ar-SA": {
+      start: "ابدأ التحليل", stop: "إيقاف", snap: "وصف الآن", ocr: "قراءة نص",
+      color: "كشف اللون", sos: "طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
+      settings: "إظهار أو إخفاء الإعدادات", thrHelp: "شرح عتبة الثقة",
+      muteOn: "🔇 كتم", muteOff: "🔊 صوت",
+      thrText: "الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).",
+      thrSpeak: "عتبة الثقة هي الحد الأدنى لدقة كشف جسم. قيمة 0.55 تعني أن النموذج يقبل فقط الأشياء التي يثق بها بنسبة 55 بالمئة أو أكثر. ارفع القيمة لتقليل الأخطاء، أو خفّضها للكشف عن المزيد.",
+    },
+    "en-US": {
+      start: "Start analysis", stop: "Stop", snap: "Describe now", ocr: "Read text",
+      color: "Detect color", sos: "Emergency", mute: "Mute or unmute", install: "Install app",
+      settings: "Show or hide settings", thrHelp: "Explain confidence threshold",
+      muteOn: "🔇 Mute", muteOff: "🔊 Unmute",
+      thrText: "Minimum detection accuracy. Higher = more precise (may miss things). Lower = more detections (may be wrong).",
+      thrSpeak: "Confidence threshold is the minimum accuracy for detecting an object. 0.55 means the model only accepts objects it is at least 55 percent sure about. Raise it to reduce mistakes, or lower it to detect more.",
+    },
+    "fr-FR": {
+      start: "Démarrer l'analyse", stop: "Arrêter", snap: "Décrire maintenant", ocr: "Lire le texte",
+      color: "Détecter la couleur", sos: "Urgence", mute: "Muet ou son", install: "Installer l'application",
+      settings: "Afficher ou masquer les paramètres", thrHelp: "Expliquer le seuil de confiance",
+      muteOn: "🔇 Muet", muteOff: "🔊 Son",
+      thrText: "Précision minimale de détection. Plus haut = plus précis (peut manquer). Plus bas = plus de détections (peut se tromper).",
+      thrSpeak: "Le seuil de confiance est la précision minimale pour détecter un objet. 0.55 signifie que le modèle n'accepte que les objets dont il est sûr à au moins 55 pourcent. Augmentez pour réduire les erreurs, diminuez pour détecter plus.",
+    },
+  };
+  function L() { return I18N[langSel.value] || I18N["ar-SA"]; }
+  function updateAriaLabels() {
+    const l = L();
+    document.getElementById("startBtn").setAttribute("aria-label", l.start);
+    document.getElementById("stopBtn").setAttribute("aria-label", l.stop);
+    document.getElementById("snapBtn").setAttribute("aria-label", l.snap);
+    document.getElementById("ocrBtn").setAttribute("aria-label", l.ocr);
+    document.getElementById("colorBtn").setAttribute("aria-label", l.color);
+    document.getElementById("sosBtn").setAttribute("aria-label", l.sos);
+    document.getElementById("muteBtn").setAttribute("aria-label", l.mute);
+    document.getElementById("installBtn").setAttribute("aria-label", l.install);
+    document.getElementById("settingsToggle").setAttribute("aria-label", l.settings);
+    document.getElementById("thrHelp").textContent = "🔊 " + l.thrHelp;
+    document.getElementById("thrHelpText").textContent = l.thrText;
+    document.getElementById("muteBtn").textContent = muted ? l.muteOff : l.muteOn;
+  }
+  langSel.addEventListener("change", updateAriaLabels);
+  updateAriaLabels();
+
+  // auto-start
+  autoStart.addEventListener("change", () => {
+    try { localStorage.setItem("see4me_autostart", autoStart.checked ? "1" : "0"); } catch (e) {}
+    speak(autoStart.checked ? "تم تفعيل البدء التلقائي." : "تم تعطيل البدء التلقائي.", true);
+  });
+  try { if (localStorage.getItem("see4me_autostart") === "1") { autoStart.checked = true; } } catch (e) {}
+  if (autoStart.checked) {
+    setTimeout(() => { if (!running) start(); }, 800);
+  }
 
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault(); if (running) stop(); else start(); }
