@@ -175,6 +175,7 @@
         الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).
       </small>
       <button type="button" id="thrHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 شرح عتبة الثقة</button>
+      <button type="button" id="faceTest" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔧 اختبار التعرف</button>
       <button type="button" id="voiceHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات صوت عربي</button>
       <button type="button" id="locHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات موقع</button>
       <label for="rate">سرعة النطق</label>
@@ -720,22 +721,47 @@
   // Face recognition (on-demand, lazy-loaded)
   let faceApiLoaded = false;
   let faceModelsLoaded = false;
+  const FACE_CDNS = [
+    "face-api.min.js",
+    "https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js",
+    "https://unpkg.com/face-api.js@0.22.2/dist/face-api.min.js",
+  ];
+  const FACE_MODEL_HOSTS = [
+    "https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights",
+    "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights",
+  ];
+  async function loadScriptWithFallback(urls) {
+    for (const url of urls) {
+      try {
+        const s = document.createElement("script");
+        s.src = url;
+        document.head.appendChild(s);
+        await new Promise((res, rej) => { s.onload = res; s.onerror = rej; });
+        return true;
+      } catch (e) { console.warn("script fail", url, e); }
+    }
+    return false;
+  }
   async function loadFaceApi() {
     if (faceApiLoaded) return;
-    const s = document.createElement("script");
-    s.src = "https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js";
-    document.head.appendChild(s);
-    await new Promise((res, rej) => { s.onload = res; s.onerror = rej; });
+    const ok = await loadScriptWithFallback(FACE_CDNS);
+    if (!ok) throw new Error("face-api.js غير موجود (CDN غير متاح)");
     faceApiLoaded = true;
   }
   async function loadFaceModels() {
     if (faceModelsLoaded) return;
-    const MODEL_URL = "https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights";
-    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-    await faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
-    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-    faceModelsLoaded = true;
+    let lastErr = null;
+    for (const host of FACE_MODEL_HOSTS) {
+      try {
+        await faceapi.nets.tinyFaceDetector.loadFromUri(host);
+        await faceapi.nets.ageGenderNet.loadFromUri(host);
+        await faceapi.nets.faceRecognitionNet.loadFromUri(host);
+        await faceapi.nets.faceLandmark68Net.loadFromUri(host);
+        faceModelsLoaded = true;
+        return;
+      } catch (e) { lastErr = e; console.warn("model host fail", host, e); }
+    }
+    throw lastErr || new Error("فشل تحميل models");
   }
   function getKnownFaces() {
     try { return JSON.parse(localStorage.getItem("see4me_faces") || "[]"); } catch (e) { return []; }
@@ -750,8 +776,8 @@
       await loadFaceApi();
       await loadFaceModels();
     } catch (e) {
-      console.error(e);
-      speak("فشل تحميل نماذج التعرف على الوجه.", true);
+      console.error("face load error:", e);
+      speak("فشل تحميل نماذج التعرف على الوجه: " + (e && e.message ? e.message : ""), true);
       return;
     }
     const canvas = document.createElement("canvas");
@@ -822,6 +848,24 @@
     }
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
+  document.getElementById("faceTest").addEventListener("click", async () => {
+    speak("جاري اختبار التعرف.", true);
+    try {
+      await loadFaceApi();
+      speak("face-api.js loaded.", true);
+    } catch (e) {
+      speak("فشل تحميل face-api.js: " + e.message, true);
+      console.error(e);
+      return;
+    }
+    try {
+      await loadFaceModels();
+      speak("النماذج loaded. التعرف جاهز.", true);
+    } catch (e) {
+      speak("فشل تحميل النماذج: " + e.message, true);
+      console.error(e);
+    }
+  });
 
   // SOS
   function sos() {
