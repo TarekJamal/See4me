@@ -176,6 +176,7 @@
       </small>
       <button type="button" id="thrHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 شرح عتبة الثقة</button>
       <button type="button" id="faceTest" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔧 اختبار التعرف</button>
+      <button type="button" id="saveFace" aria-label="حفظ وجه الشخص في الصورة" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">💾 حفظ الوجه</button>
       <button type="button" id="voiceHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات صوت عربي</button>
       <button type="button" id="voiceTest" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 اختبار صوت</button>
       <button type="button" id="locHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات موقع</button>
@@ -189,6 +190,12 @@
       <div class="toggle"><input type="checkbox" id="largeText"> <label for="largeText">نص كبير</label></div>
       <div class="toggle"><input type="checkbox" id="highContrast"> <label for="highContrast">تباين عالي</label></div>
       <div class="toggle"><input type="checkbox" id="autoStart"> <label for="autoStart">بدء تلقائي عند الفتح</label></div>
+      <label for="ocrLang">لغة قراءة النص</label>
+      <select id="ocrLang" aria-label="لغة قراءة النص" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
+        <option value="ara+eng" selected>عربي + إنجليزي</option>
+        <option value="ara">عربي فقط (أسرع)</option>
+        <option value="eng">إنجليزي فقط (أسرع)</option>
+      </select>
       <label for="emNum">رقم طوارئ</label>
       <input type="tel" id="emNum" value="112" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
       <label>جهات اتصال طوارئ (اختياري)</label>
@@ -402,7 +409,16 @@
     speak("النموذج جاهز", true);
   }
 
-  async function start() {
+  let startPromise = null;
+  function start() {
+    // Guard against double starts (e.g. pressing Start then "شخص" while the model
+    // is still loading). Everyone awaits the same in-flight start.
+    if (running) return Promise.resolve();
+    if (startPromise) return startPromise;
+    startPromise = doStart().finally(() => { startPromise = null; });
+    return startPromise;
+  }
+  async function doStart() {
     if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(100); else beep(700, 80); }
     speak("جاري بدء الكاميرا.", true);
     try {
@@ -432,9 +448,10 @@
         new Promise((_, rej) => setTimeout(() => rej(new Error("Timeout starting video source")), 8000))
       ]);
     } catch (e) {
-      stream.getTracks().forEach(t => t.stop());
+      if (stream) { try { stream.getTracks().forEach(t => t.stop()); } catch (err) {} }
       stream = null;
       video.srcObject = null;
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🎥 ${e.name || ""} ${e.message || e}</span>`);
       throw e;
     }
     resize();
@@ -620,44 +637,200 @@
   });
 
   // OCR
+  const ocrLangSel = document.getElementById("ocrLang");
+  let ocrBusy = false;
+
+  // Preprocess the frame: center crop, upscale small text, grayscale + contrast stretch.
+  // This is the part that makes the biggest difference to OCR accuracy and speed.
+  function buildOcrCanvas() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    const cropW = Math.round(vw * 0.94);
+    const cropH = Math.round(vh * 0.94);
+    const sx = Math.round((vw - cropW) / 2);
+    const sy = Math.round((vh - cropH) / 2);
+    // Tesseract likes ~30px tall letters. Aim for a 1100px wide image, never below 800.
+    let scale = 1100 / cropW;
+    scale = Math.min(Math.max(scale, 800 / cropW), 2.5);
+    const w = Math.max(1, Math.round(cropW * scale));
+    const h = Math.max(1, Math.round(cropH * scale));
+
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const cx = c.getContext("2d", { willReadFrequently: true });
+    cx.imageSmoothingQuality = "high";
+    cx.drawImage(video, sx, sy, cropW, cropH, 0, 0, w, h);
+
+    const img = cx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const n = w * h;
+    const gray = new Uint8ClampedArray(n);
+    let lo = 255, hi = 0;
+    let sum = 0;
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const g = (d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114) | 0;
+      gray[i] = g;
+      sum += g;
+      if (g < lo) lo = g;
+      if (g > hi) hi = g;
+    }
+    // Ignore extreme outliers so one bright spot doesn't flatten the contrast.
+    const mean = sum / n;
+    let lo2 = 255, hi2 = 0;
+    for (let i = 0; i < n; i++) {
+      const g = gray[i];
+      if (g > mean * 0.05 && g < mean * 1.9) { if (g < lo2) lo2 = g; if (g > hi2) hi2 = g; }
+    }
+    if (hi2 - lo2 < 40) { lo2 = lo; hi2 = hi; }
+    const range = Math.max(1, hi2 - lo2);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      let v = ((gray[i] - lo2) / range) * 255;
+      v = v < 0 ? 0 : v > 255 ? 255 : v;
+      d[p] = d[p + 1] = d[p + 2] = v;
+      d[p + 3] = 255;
+    }
+    cx.putImageData(img, 0, 0);
+    return c;
+  }
+
+  // Second pass for hard cases (faded ink, shadows, low contrast): Otsu binarization.
+  function binarizeCanvas(src) {
+    const w = src.width, h = src.height;
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const cx = c.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(src, 0, 0);
+    const img = cx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const n = w * h;
+    const hist = new Uint32Array(256);
+    const gray = new Uint8ClampedArray(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const g = (d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114) | 0;
+      gray[i] = g; hist[g]++;
+    }
+    let sum = 0;
+    for (let t = 0; t < 256; t++) sum += t * hist[t];
+    let sumB = 0, wB = 0, best = 0, thr = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (!wB) continue;
+      const wF = n - wB;
+      if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB, mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = t; }
+    }
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const v = gray[i] > thr ? 255 : 0;
+      d[p] = d[p + 1] = d[p + 2] = v; d[p + 3] = 255;
+    }
+    cx.putImageData(img, 0, 0);
+    return c;
+  }
+
   document.getElementById("ocrBtn").addEventListener("click", async () => {
     if (!running) {
       speak("ابدأ التحليل أولاً.", true);
       return;
     }
+    if (ocrBusy) { speak("القراءة جارية بالفعل، انتظر.", true); return; }
+    ocrBusy = true;
+    setStatus("قراءة النص...", "");
     speak("جاري قراءة النص.", true);
     try {
       if (!tesseractLoaded) {
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل محرك القراءة (أول مرة فقط)...</span>`);
         // lazy load tesseract
         const s = document.createElement("script");
         s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
         document.head.appendChild(s);
-        await new Promise((res, rej) => { s.onload = res; s.onerror = rej; });
+        await withTimeout(new Promise((res, rej) => { s.onload = res; s.onerror = rej; }), 20000, "tesseract script");
         tesseractLoaded = true;
       }
-      const { createWorker } = Tesseract;
-      const desiredLang = langSel.value.startsWith("ar") ? "ara+eng" : "eng";
+      const desiredLang = ocrLangSel.value || "ara+eng";
       if (!tesseractWorker || tesseractLang !== desiredLang) {
         if (tesseractWorker) { try { await tesseractWorker.terminate(); } catch (e) {} tesseractWorker = null; }
-        tesseractWorker = await createWorker(desiredLang);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل لغة القراءة: ${desiredLang}...</span>`);
+        const logger = (m) => {
+          if (m.status === "loading language traineddata" || m.status === "initializing api") {
+            setStatus("تحميل لغة القراءة...", "");
+          } else if (m.status === "recognizing text") {
+            setStatus("قراءة النص " + Math.round((m.progress || 0) * 100) + "%", "");
+          }
+        };
+        try {
+          // Language data is bundled in ./tessdata, so this is local and fast
+          // (the default CDN host is often slow or unreachable).
+          tesseractWorker = await withTimeout(
+            Tesseract.createWorker(desiredLang, 1, { langPath: "tessdata", gzip: true, logger }),
+            45000, "ocr lang local"
+          );
+        } catch (e) {
+          console.warn("local tessdata failed, falling back to CDN", e && e.message);
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل اللغة من الإنترنت...</span>`);
+          tesseractWorker = await withTimeout(
+            Tesseract.createWorker(desiredLang, 1, { logger }),
+            90000, "ocr lang remote"
+          );
+        }
         tesseractLang = desiredLang;
+        try {
+          await tesseractWorker.setParameters({
+            tessedit_pageseg_mode: "3", // fully automatic page segmentation
+            preserve_interword_spaces: "1",
+            user_defined_dpi: "300",
+          });
+        } catch (e) { console.warn("ocr params", e); }
       }
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext("2d").drawImage(video, 0, 0);
-      const { data } = await tesseractWorker.recognize(canvas);
-      const text = (data.text || "").trim();
+      const canvas = buildOcrCanvas();
+      if (!canvas) { speak("الكاميرا غير جاهزة.", true); return; }
+      const started = performance.now();
+      const clean = (s) => (s || "")
+        .replace(/[\u200e\u200f\u202a-\u202e]/g, "")
+        // Tesseract often glues Arabic words to numbers ("45جنيها") - add a space.
+        // Latin is left alone so things like "A4" or "See4Me" stay intact.
+        .replace(/(\d)([\u0621-\u064A])/g, "$1 $2")
+        .replace(/([\u0621-\u064A])(\d)/g, "$1 $2")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/ {2,}/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      let res = await withTimeout(tesseractWorker.recognize(canvas), 45000, "ocr");
+      let text = clean(res.data.text);
+      let conf = res.data.confidence || 0;
+      // If the result is weak, retry once with binarization and keep the better one.
+      if (!text || text.length < 4 || conf < 65) {
+        setStatus("محاولة تحسين القراءة...", "");
+        try {
+          const alt = await withTimeout(tesseractWorker.recognize(binarizeCanvas(canvas)), 45000, "ocr2");
+          const altText = clean(alt.data.text);
+          const altConf = alt.data.confidence || 0;
+          if (altText && (altConf > conf + 5 || (altText.length > text.length * 1.2 && altConf > conf - 10))) {
+            text = altText; conf = altConf; res = alt;
+          }
+        } catch (e) { console.warn("ocr pass 2", e); }
+      }
+      const ms = Math.round(performance.now() - started);
       if (text) {
         if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80, 40, 80]); else beep(900, 80); }
-        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 ${text}</span>`);
-        speak("النص: " + text, true);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 ${text.replace(/\n/g, " ")} (${Math.round(conf)}% · ${ms}ms)</span>`);
+        let speakText = text;
+        if (speakText.length > 900) speakText = speakText.slice(0, 900) + "...";
+        speak((conf < 55 ? "النص غير واضح، لكن أقرأ: " : "النص: ") + speakText, true);
       } else {
-        speak("لم يتم العثور على نص.", true);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 لم يتم العثور على نص (${ms}ms)</span>`);
+        speak("لم أجد نصاً واضحاً. قرّب الكاميرا من الورقة، واجعل الإضاءة جيدة، وثبّت الهاتف.", true);
       }
+      setStatus("جاهز", "ok");
     } catch (e) {
       console.error(e);
-      speak("فشل قراءة النص.", true);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 خطأ: ${e && e.message ? e.message : e}</span>`);
+      speak("فشل قراءة النص. حاول مرة أخرى.", true);
+      setStatus("خطأ", "warn");
+    } finally {
+      ocrBusy = false;
     }
   });
 
@@ -740,22 +913,33 @@
   // Face recognition (on-demand, lazy-loaded)
   let faceApiLoaded = false;
   let faceModelsLoaded = false;
+  // Bundled locally. Version 1.7.x (TF.js 4.x) is required: the old 0.22 build
+  // bundles TF.js 1.7 and deadlocks against the page's TF.js 4 backend.
   const FACE_CDNS = [
-    "face-api.min.js",
-    "https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js",
-    "https://unpkg.com/face-api.js@0.22.2/dist/face-api.min.js",
+    "face-api.js",
+    "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js",
+    "https://unpkg.com/@vladmandic/face-api@1.7.15/dist/face-api.js",
   ];
+  // Models are bundled locally in ./models (fast, offline, no CORS/network issues).
+  // Remote hosts are only a fallback.
   const FACE_MODEL_HOSTS = [
-    "https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights",
+    "models",
     "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights",
+    "https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights",
   ];
+  function withTimeout(promise, ms, label) {
+    return Promise.race([
+      promise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("Timeout: " + label)), ms)),
+    ]);
+  }
   async function loadScriptWithFallback(urls) {
     for (const url of urls) {
       try {
         const s = document.createElement("script");
         s.src = url;
         document.head.appendChild(s);
-        await new Promise((res, rej) => { s.onload = res; s.onerror = rej; });
+        await withTimeout(new Promise((res, rej) => { s.onload = res; s.onerror = rej; }), 8000, "script " + url);
         return true;
       } catch (e) { console.warn("script fail", url, e); }
     }
@@ -767,23 +951,61 @@
     if (!ok) throw new Error("face-api.js غير موجود (CDN غير متاح)");
     faceApiLoaded = true;
   }
-  async function loadFaceModels() {
-    if (faceModelsLoaded) return;
-    let lastErr = null;
-    for (const host of FACE_MODEL_HOSTS) {
+  let faceModelHost = FACE_MODEL_HOSTS[0];
+  const faceCaps = { detector: false, landmarks: false, ageGender: false, recognition: false };
+  async function loadNet(net, label, ms) {
+    for (const host of [faceModelHost, ...FACE_MODEL_HOSTS]) {
+      if (net.isLoaded) return true;
       try {
-        await faceapi.nets.tinyFaceDetector.loadFromUri(host);
-        await faceapi.nets.ageGenderNet.loadFromUri(host);
-        await faceapi.nets.faceRecognitionNet.loadFromUri(host);
-        await faceapi.nets.faceLandmark68Net.loadFromUri(host);
-        faceModelsLoaded = true;
-        return;
-      } catch (e) { lastErr = e; console.warn("model host fail", host, e); }
+        await withTimeout(net.loadFromUri(host), ms || 15000, label);
+        faceModelHost = host;
+        return true;
+      } catch (e) {
+        console.warn("net fail", label, host, e && e.message);
+        if (host === "models") addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ${label}: فشل التحميل المحلي، محاولة بديل</span>`);
+      }
     }
-    throw lastErr || new Error("فشل تحميل models");
+    return false;
   }
+  async function loadFaceModels() {
+    if (faceModelsLoaded) return faceCaps;
+    faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
+    if (!faceCaps.detector) throw new Error("تعذر تحميل نموذج كشف الوجه");
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector ✓</span>`);
+    faceCaps.landmarks = await loadNet(faceapi.nets.faceLandmark68Net, "landmarks");
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 landmarks ${faceCaps.landmarks ? "✓" : "✗"}</span>`);
+    faceCaps.ageGender = await loadNet(faceapi.nets.ageGenderNet, "ageGender");
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 age/gender ${faceCaps.ageGender ? "✓" : "✗"}</span>`);
+    faceCaps.recognition = await loadNet(faceapi.nets.faceRecognitionNet, "recognition", 30000);
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 recognition ${faceCaps.recognition ? "✓" : "✗"}</span>`);
+    // Warm up the GPU shaders on a tiny blank canvas. Without this the very first
+    // real detection can stall for several seconds on some devices.
+    try {
+      const warm = document.createElement("canvas");
+      warm.width = 160; warm.height = 160;
+      await withTimeout(faceapi.detectAllFaces(warm, new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.5 })), 8000, "warmup");
+    } catch (e) { console.warn("face warmup", e && e.message); }
+    faceModelsLoaded = true;
+    return faceCaps;
+  }
+  let lastFaceDescriptor = null; // descriptor of the last unknown face seen
   function getKnownFaces() {
     try { return JSON.parse(localStorage.getItem("see4me_faces") || "[]"); } catch (e) { return []; }
+  }
+  function saveFaceFlow() {
+    if (!lastFaceDescriptor) {
+      speak("لم أرَ وجهاً غير معروف بعد. اضغط زر شخص أولاً، ثم احفظ.", true);
+      return;
+    }
+    const name = prompt("اكتب اسم الشخص ثم اضغط موافق:");
+    if (!name || !name.trim()) { speak("تم الإلغاء.", true); return; }
+    const nm = name.trim();
+    const list = getKnownFaces().filter((k) => k.name !== nm);
+    list.push({ name: nm, descriptor: Array.from(lastFaceDescriptor) });
+    saveKnownFaces(list);
+    lastFaceDescriptor = null;
+    speak("تم حفظ " + nm + ".", true);
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>💾 محفوظ: ${nm}</span>`);
   }
   function saveKnownFaces(list) {
     try { localStorage.setItem("see4me_faces", JSON.stringify(list)); } catch (e) {}
@@ -795,9 +1017,17 @@
       if (!running) {
         addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 تشغيل الكاميرا...</span>`);
         speak("جاري تشغيل الكاميرا أولاً.", true);
-        await start();
-        if (!running) { speak("تعذر تشغيل الكاميرا.", true); addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 فشل تشغيل الكاميرا</span>`); return; }
-        await new Promise((res) => { const check = () => { if (video.videoWidth) res(); else setTimeout(check, 100); }; check(); });
+        try { await start(); } catch (err) {
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 فشل تشغيل الكاميرا</span>`);
+          setStatus("لا يمكن الوصول للكاميرا", "warn");
+          return;
+        }
+        if (!running) {
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 فشل تشغيل الكاميرا</span>`);
+          speak("تعذر تشغيل الكاميرا.", true);
+          return;
+        }
+        await withTimeout(new Promise((res) => { const check = () => { if (video.videoWidth) res(); else setTimeout(check, 100); }; check(); }), 6000, "first frame").catch(() => {});
       }
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 تحميل models...</span>`);
       speak("جاري التعرف على الوجه.", true);
@@ -811,58 +1041,52 @@
       canvas.height = video.videoHeight;
       canvas.getContext("2d").drawImage(video, 0, 0);
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه...</span>`);
-      const detections = await faceapi
-        .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions())
-        .withFaceLandmarks()
-        .withAgeAndGender()
-        .withFaceDescriptors();
+      const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 });
+      let task = faceapi.detectAllFaces(canvas, opts);
+      if (faceCaps.landmarks) task = task.withFaceLandmarks();
+      if (faceCaps.ageGender) task = task.withAgeAndGender();
+      if (faceCaps.landmarks && faceCaps.recognition) task = task.withFaceDescriptors();
+      const detections = await withTimeout(task, 20000, "detect");
 
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 وجوه: ${detections.length}</span>`);
       if (!detections.length) {
-        speak("لم يتم العثور على وجه.", true);
+        speak("لم يتم العثور على وجه. قرّب الشخص أو حسّن الإضاءة.", true);
         setStatus("جاهز", "ok");
         return;
       }
       const known = getKnownFaces();
-      const phrases = [];
-      for (const d of detections) {
-        const age = Math.round(d.age);
-        const gender = d.gender === "male" ? "ذكر" : "أنثى";
-        let name = null;
-        if (known.length) {
-          let best = null, bestDist = 0.6;
-          for (const k of known) {
-            const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(k.descriptor));
-            if (dist < bestDist) { bestDist = dist; best = k; }
-          }
-          if (best) name = best.name;
+      const matchName = (descriptor) => {
+        let best = null, bestDist = 0.6;
+        for (const k of known) {
+          const dist = faceapi.euclideanDistance(descriptor, new Float32Array(k.descriptor));
+          if (dist < bestDist) { bestDist = dist; best = k; }
         }
-        phrases.push(name ? (name + "، " + age + " سنة، " + gender) : ("شخص غير معروف، " + age + " سنة، " + gender));
+        return best ? best.name : null;
+      };
+      const phrases = [];
+      const unknownFaces = [];
+      for (const d of detections) {
+        const parts = [];
+        const name = d.descriptor ? matchName(d.descriptor) : null;
+        if (name) parts.push(name);
+        else {
+          parts.push("شخص غير معروف");
+          if (d.descriptor) unknownFaces.push(d);
+        }
+        if (typeof d.age === "number" && !isNaN(d.age)) parts.push("حوالي " + Math.round(d.age) + " سنة");
+        if (d.gender) parts.push(d.gender === "male" ? "ذكر" : "أنثى");
+        phrases.push(parts.join("، "));
       }
-      const text = phrases.join("، ");
+      const count = detections.length;
+      const countWord = count === 1 ? "أرى شخصاً واحداً. " : (count === 2 ? "أرى شخصين. " : "أرى " + count + " أشخاص. ");
+      const text = countWord + phrases.join(". ") + ".";
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ${text}</span>`);
       speak(text, true);
       if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80,40,80]); else beep(900,80); }
 
-      const hasUnknown = detections.some((d) => {
-        let best = null, bestDist = 0.6;
-        for (const k of known) {
-          const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(k.descriptor));
-          if (dist < bestDist) { bestDist = dist; best = k; }
-        }
-        return !best;
-      });
-      if (hasUnknown) {
-        setTimeout(() => {
-          const name = prompt("حفظ وجه جديد؟ أدخل اسم الشخص (أو اترك فارغاً للإلغاء):");
-          if (name && name.trim()) {
-            const d = detections[0];
-            const list = getKnownFaces();
-            list.push({ name: name.trim(), descriptor: Array.from(d.descriptor) });
-            saveKnownFaces(list);
-            speak("تم حفظ " + name.trim() + ".", true);
-          }
-        }, 1500);
+      lastFaceDescriptor = unknownFaces.length ? unknownFaces[0].descriptor : null;
+      if (lastFaceDescriptor) {
+        speak("لحفظ اسمه، اضغط زر حفظ الوجه، أو قل: احفظ الوجه.", true);
       }
       setStatus("جاهز", "ok");
     } catch (e) {
@@ -873,6 +1097,7 @@
     }
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
+  document.getElementById("saveFace").addEventListener("click", saveFaceFlow);
   document.getElementById("faceTest").addEventListener("click", async () => {
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🔧 اختبار التعرف...</span>`);
     setStatus("اختبار التعرف...", "");
@@ -1024,6 +1249,7 @@
     else if (/إيقاف|stop|halt/.test(t)) { if (running) stop(); }
     else if (/صف|describe|snapshot|وصف/.test(t)) { if (running) { recent.clear(); detectOnce(true); } }
     else if (/اقرأ|read|ocr|نص/.test(t)) { document.getElementById("ocrBtn").click(); }
+    else if (/احفظ|حفظ|save/.test(t)) { saveFaceFlow(); }
     else if (/لون|color/.test(t)) { detectColor(); }
     else if (/كتم|mute/.test(t)) { document.getElementById("muteBtn").click(); }
     else if (/طوارئ|sos|emergency|help|مساعدة/.test(t)) { sos(); }

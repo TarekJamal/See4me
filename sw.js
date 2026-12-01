@@ -1,16 +1,33 @@
-const CACHE = "see4me-v23";
-const ASSETS = ["/index.html", "/manifest.json", "/icon.svg"];
+const CACHE = "see4me-v28";
+const ASSETS = ["/index.html", "/manifest.json", "/icon.svg", "/face-api.js"];
+// Face models are precached in the background so face recognition also works offline.
+const MODEL_FILES = [
+  "/models/tiny_face_detector_model-weights_manifest.json",
+  "/models/tiny_face_detector_model-shard1",
+  "/models/face_landmark_68_model-weights_manifest.json",
+  "/models/face_landmark_68_model-shard1",
+  "/models/age_gender_model-weights_manifest.json",
+  "/models/age_gender_model-shard1",
+  "/models/face_recognition_model-weights_manifest.json",
+  "/models/face_recognition_model-shard1",
+  "/models/face_recognition_model-shard2",
+  "/tessdata/ara.traineddata.gz",
+  "/tessdata/eng.traineddata.gz",
+];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).catch(() => {}));
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
-    )
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+      // Fire and forget: do not block activation on the model download.
+      caches.open(CACHE).then((c) => c.addAll(MODEL_FILES)).catch(() => {});
+    })()
   );
   self.clients.claim();
 });
