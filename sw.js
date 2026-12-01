@@ -1,4 +1,4 @@
-const CACHE = "see4me-v28";
+const CACHE = "see4me-v29";
 const ASSETS = ["/index.html", "/manifest.json", "/icon.svg", "/face-api.js"];
 // Face models are precached in the background so face recognition also works offline.
 const MODEL_FILES = [
@@ -11,6 +11,8 @@ const MODEL_FILES = [
   "/models/face_recognition_model-weights_manifest.json",
   "/models/face_recognition_model-shard1",
   "/models/face_recognition_model-shard2",
+  "/models/ssd_mobilenetv1_model-weights_manifest.json",
+  "/models/ssd_mobilenetv1_model.bin",
   "/tessdata/ara.traineddata.gz",
   "/tessdata/eng.traineddata.gz",
 ];

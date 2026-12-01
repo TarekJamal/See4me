@@ -190,7 +190,10 @@
       <div class="toggle"><input type="checkbox" id="largeText"> <label for="largeText">نص كبير</label></div>
       <div class="toggle"><input type="checkbox" id="highContrast"> <label for="highContrast">تباين عالي</label></div>
       <div class="toggle"><input type="checkbox" id="autoStart"> <label for="autoStart">بدء تلقائي عند الفتح</label></div>
-      <label for="ocrLang">لغة قراءة النص</label>
+      <div class="toggle"><input type="checkbox" id="cloudOcr" checked> <label for="cloudOcr">قراءة النص بدقة عالية (يحتاج إنترنت)</label></div>
+      <small style="color:var(--muted);font-size:11px;display:block;margin:-4px 0 6px">عند التفعيل تُرسل صورة النص إلى خدمة قراءة على الإنترنت وتكون النتيجة أدق بكثير، خاصة العربي. بدون إنترنت يعمل القارئ المحلي تلقائياً.</small>
+      <input type="text" id="ocrKey" placeholder="مفتاح مجاني من ocr.space (اختياري)" aria-label="مفتاح خدمة القراءة" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px;margin-bottom:6px">
+      <label for="ocrLang">لغة قراءة النص (للقارئ المحلي)</label>
       <select id="ocrLang" aria-label="لغة قراءة النص" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
         <option value="ara+eng" selected>عربي + إنجليزي</option>
         <option value="ara">عربي فقط (أسرع)</option>
@@ -296,6 +299,21 @@
   const largeText = document.getElementById("largeText");
   const highContrast = document.getElementById("highContrast");
   const autoStart = document.getElementById("autoStart");
+  const cloudOcr = document.getElementById("cloudOcr");
+  const ocrKey = document.getElementById("ocrKey");
+  try {
+    if (localStorage.getItem("see4me_cloudocr") === "0") cloudOcr.checked = false;
+    const savedKey = localStorage.getItem("see4me_ocrkey");
+    if (savedKey) ocrKey.value = savedKey;
+  } catch (e) {}
+  cloudOcr.addEventListener("change", () => {
+    try { localStorage.setItem("see4me_cloudocr", cloudOcr.checked ? "1" : "0"); } catch (e) {}
+    speak(cloudOcr.checked ? "تم تفعيل القراءة عبر الإنترنت." : "تم تعطيل القراءة عبر الإنترنت. سيتم استخدام القارئ المحلي.", true);
+  });
+  ocrKey.addEventListener("change", () => {
+    try { localStorage.setItem("see4me_ocrkey", ocrKey.value.trim()); } catch (e) {}
+    speak("تم حفظ المفتاح.", true);
+  });
 
   thr.addEventListener("input", () => thrVal.textContent = thr.value);
   document.getElementById("thrHelp").addEventListener("click", () => {
@@ -730,8 +748,58 @@
     return c;
   }
 
+  // Online OCR (OCR.space): far better than Tesseract for Arabic and photos.
+  // Falls back to the local engine automatically when offline or on error.
+  function buildCloudCanvas() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    const cropW = Math.round(vw * 0.96), cropH = Math.round(vh * 0.96);
+    const sx = Math.round((vw - cropW) / 2), sy = Math.round((vh - cropH) / 2);
+    let scale = 1500 / cropW;
+    scale = Math.min(Math.max(scale, 1), 2);
+    const w = Math.round(cropW * scale), h = Math.round(cropH * scale);
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const cx = c.getContext("2d");
+    cx.imageSmoothingQuality = "high";
+    cx.drawImage(video, sx, sy, cropW, cropH, 0, 0, w, h);
+    return c;
+  }
+
+  async function cloudOcrText() {
+    const c = buildCloudCanvas();
+    if (!c) throw new Error("الكاميرا غير جاهزة");
+    let dataUrl = c.toDataURL("image/jpeg", 0.9);
+    // The free plan allows 1 MB per image.
+    if (dataUrl.length > 1300000) dataUrl = c.toDataURL("image/jpeg", 0.7);
+    const fd = new FormData();
+    fd.append("apikey", ocrKey.value.trim() || "helloworld");
+    fd.append("base64Image", dataUrl);
+    fd.append("isOverlayRequired", "false");
+    fd.append("OCREngine", "2"); // engine 2: auto language detection, good on photos
+    fd.append("scale", "true");
+    fd.append("detectOrientation", "true");
+    fd.append("isTable", "false");
+    const res = await withTimeout(
+      fetch("https://api.ocr.space/parse/image", { method: "POST", body: fd }),
+      25000, "cloud ocr"
+    );
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const j = await res.json();
+    if (j.IsErroredOnProcessing) {
+      const msg = Array.isArray(j.ErrorMessage) ? j.ErrorMessage.join(" ") : String(j.ErrorMessage || "");
+      throw new Error(msg || "فشل القراءة عبر الإنترنت");
+    }
+    const raw = (j.ParsedResults || []).map((p) => p.ParsedText || "").join("\n");
+    return raw
+      .replace(/\[Note:[^\]]*\]/gi, "")
+      .replace(/Get your own free OCR API key[^\n]*/gi, "")
+      .trim();
+  }
+
   document.getElementById("ocrBtn").addEventListener("click", async () => {
     if (!running) {
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 ابدأ التحليل أولاً (زر ابدأ)</span>`);
       speak("ابدأ التحليل أولاً.", true);
       return;
     }
@@ -739,83 +807,105 @@
     ocrBusy = true;
     setStatus("قراءة النص...", "");
     speak("جاري قراءة النص.", true);
+    const clean = (s) => (s || "")
+      .replace(/[\u200e\u200f\u202a-\u202e]/g, "")
+      // Tesseract often glues Arabic words to numbers ("45جنيها") - add a space.
+      // Latin is left alone so things like "A4" or "See4Me" stay intact.
+      .replace(/(\d)([\u0621-\u064A])/g, "$1 $2")
+      .replace(/([\u0621-\u064A])(\d)/g, "$1 $2")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/ {2,}/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
     try {
-      if (!tesseractLoaded) {
-        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل محرك القراءة (أول مرة فقط)...</span>`);
-        // lazy load tesseract
-        const s = document.createElement("script");
-        s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-        document.head.appendChild(s);
-        await withTimeout(new Promise((res, rej) => { s.onload = res; s.onerror = rej; }), 20000, "tesseract script");
-        tesseractLoaded = true;
-      }
-      const desiredLang = ocrLangSel.value || "ara+eng";
-      if (!tesseractWorker || tesseractLang !== desiredLang) {
-        if (tesseractWorker) { try { await tesseractWorker.terminate(); } catch (e) {} tesseractWorker = null; }
-        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل لغة القراءة: ${desiredLang}...</span>`);
-        const logger = (m) => {
-          if (m.status === "loading language traineddata" || m.status === "initializing api") {
-            setStatus("تحميل لغة القراءة...", "");
-          } else if (m.status === "recognizing text") {
-            setStatus("قراءة النص " + Math.round((m.progress || 0) * 100) + "%", "");
-          }
-        };
+      let text = "";
+      let conf = 0;
+      let ms = 0;
+      let viaCloud = false;
+
+      if (cloudOcr.checked && navigator.onLine) {
+        setStatus("قراءة عبر الإنترنت...", "");
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 قراءة عبر الإنترنت...</span>`);
+        const t0 = performance.now();
         try {
-          // Language data is bundled in ./tessdata, so this is local and fast
-          // (the default CDN host is often slow or unreachable).
-          tesseractWorker = await withTimeout(
-            Tesseract.createWorker(desiredLang, 1, { langPath: "tessdata", gzip: true, logger }),
-            45000, "ocr lang local"
-          );
+          text = clean(await cloudOcrText());
+          if (text) { conf = 95; ms = Math.round(performance.now() - t0); viaCloud = true; }
         } catch (e) {
-          console.warn("local tessdata failed, falling back to CDN", e && e.message);
-          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل اللغة من الإنترنت...</span>`);
-          tesseractWorker = await withTimeout(
-            Tesseract.createWorker(desiredLang, 1, { logger }),
-            90000, "ocr lang remote"
-          );
+          console.warn("cloud ocr failed", e);
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تعذر القراءة عبر الإنترنت، استخدام القارئ المحلي</span>`);
+          setStatus("القارئ المحلي...", "");
         }
-        tesseractLang = desiredLang;
-        try {
-          await tesseractWorker.setParameters({
-            tessedit_pageseg_mode: "3", // fully automatic page segmentation
-            preserve_interword_spaces: "1",
-            user_defined_dpi: "300",
-          });
-        } catch (e) { console.warn("ocr params", e); }
       }
-      const canvas = buildOcrCanvas();
-      if (!canvas) { speak("الكاميرا غير جاهزة.", true); return; }
-      const started = performance.now();
-      const clean = (s) => (s || "")
-        .replace(/[\u200e\u200f\u202a-\u202e]/g, "")
-        // Tesseract often glues Arabic words to numbers ("45جنيها") - add a space.
-        // Latin is left alone so things like "A4" or "See4Me" stay intact.
-        .replace(/(\d)([\u0621-\u064A])/g, "$1 $2")
-        .replace(/([\u0621-\u064A])(\d)/g, "$1 $2")
-        .replace(/[ \t]+\n/g, "\n")
-        .replace(/ {2,}/g, " ")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
-      let res = await withTimeout(tesseractWorker.recognize(canvas), 45000, "ocr");
-      let text = clean(res.data.text);
-      let conf = res.data.confidence || 0;
-      // If the result is weak, retry once with binarization and keep the better one.
-      if (!text || text.length < 4 || conf < 65) {
-        setStatus("محاولة تحسين القراءة...", "");
-        try {
-          const alt = await withTimeout(tesseractWorker.recognize(binarizeCanvas(canvas)), 45000, "ocr2");
-          const altText = clean(alt.data.text);
-          const altConf = alt.data.confidence || 0;
-          if (altText && (altConf > conf + 5 || (altText.length > text.length * 1.2 && altConf > conf - 10))) {
-            text = altText; conf = altConf; res = alt;
+
+      // Local fallback (Tesseract): used when offline, disabled, or cloud failed.
+      if (!text) {
+        if (!tesseractLoaded) {
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل محرك القراءة (أول مرة فقط)...</span>`);
+          // lazy load tesseract
+          const s = document.createElement("script");
+          s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+          document.head.appendChild(s);
+          await withTimeout(new Promise((res, rej) => { s.onload = res; s.onerror = rej; }), 20000, "tesseract script");
+          tesseractLoaded = true;
+        }
+        const desiredLang = ocrLangSel.value || "ara+eng";
+        if (!tesseractWorker || tesseractLang !== desiredLang) {
+          if (tesseractWorker) { try { await tesseractWorker.terminate(); } catch (e) {} tesseractWorker = null; }
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل لغة القراءة: ${desiredLang}...</span>`);
+          const logger = (m) => {
+            if (m.status === "loading language traineddata" || m.status === "initializing api") {
+              setStatus("تحميل لغة القراءة...", "");
+            } else if (m.status === "recognizing text") {
+              setStatus("قراءة النص " + Math.round((m.progress || 0) * 100) + "%", "");
+            }
+          };
+          try {
+            // Language data is bundled in ./tessdata, so this is local and fast
+            // (the default CDN host is often slow or unreachable).
+            tesseractWorker = await withTimeout(
+              Tesseract.createWorker(desiredLang, 1, { langPath: "tessdata", gzip: true, logger }),
+              45000, "ocr lang local"
+            );
+          } catch (e) {
+            console.warn("local tessdata failed, falling back to CDN", e && e.message);
+            addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل اللغة من الإنترنت...</span>`);
+            tesseractWorker = await withTimeout(
+              Tesseract.createWorker(desiredLang, 1, { logger }),
+              90000, "ocr lang remote"
+            );
           }
-        } catch (e) { console.warn("ocr pass 2", e); }
+          tesseractLang = desiredLang;
+          try {
+            await tesseractWorker.setParameters({
+              tessedit_pageseg_mode: "3", // fully automatic page segmentation
+              preserve_interword_spaces: "1",
+              user_defined_dpi: "300",
+            });
+          } catch (e) { console.warn("ocr params", e); }
+        }
+        const canvas = buildOcrCanvas();
+        if (!canvas) { speak("الكاميرا غير جاهزة.", true); return; }
+        const started = performance.now();
+        let res = await withTimeout(tesseractWorker.recognize(canvas), 45000, "ocr");
+        text = clean(res.data.text);
+        conf = res.data.confidence || 0;
+        // If the result is weak, retry once with binarization and keep the better one.
+        if (!text || text.length < 4 || conf < 65) {
+          setStatus("محاولة تحسين القراءة...", "");
+          try {
+            const alt = await withTimeout(tesseractWorker.recognize(binarizeCanvas(canvas)), 45000, "ocr2");
+            const altText = clean(alt.data.text);
+            const altConf = alt.data.confidence || 0;
+            if (altText && (altConf > conf + 5 || (altText.length > text.length * 1.2 && altConf > conf - 10))) {
+              text = altText; conf = altConf; res = alt;
+            }
+          } catch (e) { console.warn("ocr pass 2", e); }
+        }
+        ms = Math.round(performance.now() - started);
       }
-      const ms = Math.round(performance.now() - started);
       if (text) {
         if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80, 40, 80]); else beep(900, 80); }
-        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 ${text.replace(/\n/g, " ")} (${Math.round(conf)}% · ${ms}ms)</span>`);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 ${text.replace(/\n/g, " ")} (${viaCloud ? "إنترنت" : "محلي"}${conf ? " · " + Math.round(conf) + "%" : ""} · ${ms}ms)</span>`);
         let speakText = text;
         if (speakText.length > 900) speakText = speakText.slice(0, 900) + "...";
         speak((conf < 55 ? "النص غير واضح، لكن أقرأ: " : "النص: ") + speakText, true);
@@ -890,7 +980,11 @@
     return best.name;
   }
   function detectColor() {
-    if (!running) { speak("ابدأ التحليل أولاً.", true); return; }
+    if (!running) {
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🎨 ابدأ التحليل أولاً (زر ابدأ)</span>`);
+      speak("ابدأ التحليل أولاً.", true);
+      return;
+    }
     speak("جاري كشف اللون.", true);
     const c = document.createElement("canvas");
     c.width = video.videoWidth; c.height = video.videoHeight;
@@ -952,7 +1046,14 @@
     faceApiLoaded = true;
   }
   let faceModelHost = FACE_MODEL_HOSTS[0];
-  const faceCaps = { detector: false, landmarks: false, ageGender: false, recognition: false };
+  const faceCaps = { ssd: false, detector: false, landmarks: false, ageGender: false, recognition: false };
+  function faceDetectorOptions() {
+    // SSD MobileNet is much more accurate than TinyFaceDetector (especially for
+    // faces that are not right in front of the camera), so prefer it when loaded.
+    return faceCaps.ssd
+      ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 20 })
+      : new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.5 });
+  }
   async function loadNet(net, label, ms) {
     for (const host of [faceModelHost, ...FACE_MODEL_HOSTS]) {
       if (net.isLoaded) return true;
@@ -969,9 +1070,11 @@
   }
   async function loadFaceModels() {
     if (faceModelsLoaded) return faceCaps;
+    faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
     faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
-    if (!faceCaps.detector) throw new Error("تعذر تحميل نموذج كشف الوجه");
-    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector ✓</span>`);
+    if (!faceCaps.ssd && !faceCaps.detector) throw new Error("تعذر تحميل نموذج كشف الوجه");
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector ${faceCaps.detector ? "✓" : "-"}</span>`);
     faceCaps.landmarks = await loadNet(faceapi.nets.faceLandmark68Net, "landmarks");
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 landmarks ${faceCaps.landmarks ? "✓" : "✗"}</span>`);
     faceCaps.ageGender = await loadNet(faceapi.nets.ageGenderNet, "ageGender");
@@ -983,7 +1086,7 @@
     try {
       const warm = document.createElement("canvas");
       warm.width = 160; warm.height = 160;
-      await withTimeout(faceapi.detectAllFaces(warm, new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.5 })), 8000, "warmup");
+      await withTimeout(faceapi.detectAllFaces(warm, faceDetectorOptions()), 8000, "warmup");
     } catch (e) { console.warn("face warmup", e && e.message); }
     faceModelsLoaded = true;
     return faceCaps;
@@ -1036,12 +1139,24 @@
       await loadFaceModels();
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 models loaded</span>`);
 
+      // Downscale big frames (1080p+) to keep detection fast, and upscale small
+      // ones so distant faces still have enough pixels.
+      const vw = video.videoWidth, vh = video.videoHeight;
+      let fw = vw, fh = vh;
+      const maxSide = 800;
+      if (Math.max(vw, vh) > maxSide) {
+        const k = maxSide / Math.max(vw, vh);
+        fw = Math.round(vw * k); fh = Math.round(vh * k);
+      } else if (Math.max(vw, vh) < 480) {
+        const k = 480 / Math.max(vw, vh);
+        fw = Math.round(vw * k); fh = Math.round(vh * k);
+      }
       const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext("2d").drawImage(video, 0, 0);
-      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه...</span>`);
-      const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 });
+      canvas.width = fw;
+      canvas.height = fh;
+      canvas.getContext("2d").drawImage(video, 0, 0, fw, fh);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (${faceCaps.ssd ? "SSD" : "Tiny"})</span>`);
+      const opts = faceDetectorOptions();
       let task = faceapi.detectAllFaces(canvas, opts);
       if (faceCaps.landmarks) task = task.withFaceLandmarks();
       if (faceCaps.ageGender) task = task.withAgeAndGender();
@@ -1079,7 +1194,12 @@
       }
       const count = detections.length;
       const countWord = count === 1 ? "أرى شخصاً واحداً. " : (count === 2 ? "أرى شخصين. " : "أرى " + count + " أشخاص. ");
-      const text = countWord + phrases.join(". ") + ".";
+      // If the face is tiny in the frame, tell the user to move closer (that is
+      // the main reason for bad age/gender or a missed match).
+      const boxOf = (d) => (d.detection && d.detection.box) ? d.detection.box : (d.box || { width: 0 });
+      const biggest = Math.max(0, ...detections.map((d) => boxOf(d).width || 0));
+      const tooFar = biggest < fw * 0.18;
+      const text = countWord + phrases.join(". ") + "." + (tooFar ? " الشخص بعيد، قرّب الكاميرا أكثر." : "");
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ${text}</span>`);
       speak(text, true);
       if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80,40,80]); else beep(900,80); }
