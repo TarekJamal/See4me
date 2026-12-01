@@ -1,4 +1,4 @@
-const CACHE = "see4me-v29";
+const CACHE = "see4me-v32";
 const ASSETS = ["/index.html", "/manifest.json", "/icon.svg", "/face-api.js"];
 // Face models are precached in the background so face recognition also works offline.
 const MODEL_FILES = [
@@ -36,6 +36,23 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
+  const url = new URL(e.request.url);
+  // The page itself is network-first: a redeploy is picked up on the next load,
+  // and the cached copy still keeps the app working offline.
+  const isDocument = e.request.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith("/index.html");
+  if (isDocument) {
+    e.respondWith(
+      fetch(e.request).then((res) => {
+        if (res && res.status === 200) {
+          const clone = res.clone();
+          caches.open(CACHE).then((c) => c.put("/index.html", clone)).catch(() => {});
+        }
+        return res;
+      }).catch(() => caches.match(e.request).then((r) => r || caches.match("/index.html")))
+    );
+    return;
+  }
+  // Assets and models: cache-first (they change rarely and can be large).
   e.respondWith(
     caches.match(e.request).then((cached) => {
       const net = fetch(e.request).then((res) => {

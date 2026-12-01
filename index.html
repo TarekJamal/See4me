@@ -207,6 +207,7 @@
       <input type="text" id="c2name" placeholder="اسم 2" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
       <input type="tel" id="c2phone" placeholder="هاتف 2" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
       <div class="toggle"><input type="checkbox" id="liveLoc"> <label for="liveLoc">مشاركة موقع حي (كل 30s)</label></div>
+      <small id="appVer" aria-live="polite" style="color:var(--muted);font-size:11px;display:block;margin-top:8px">الإصدار: ...</small>
     </div>
 
     <div class="toolbar-side" role="toolbar" aria-label="التحكم">
@@ -236,6 +237,10 @@
 <script>
 (() => {
   "use strict";
+
+  // Bump this together with the service-worker CACHE version on every change.
+  const APP_VERSION = "1.1.2";
+  window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
     person: "شخص", bicycle: "دراجة", car: "سيارة", motorcycle: "دراجة نارية",
@@ -270,6 +275,8 @@
   const fpsBadge = document.getElementById("fpsBadge");
   const countBadge = document.getElementById("countBadge");
   const live = document.getElementById("live");
+  const appVerEl = document.getElementById("appVer");
+  if (appVerEl) appVerEl.textContent = "الإصدار: " + APP_VERSION;
 
   let model = null;
   let stream = null;
@@ -930,7 +937,26 @@
 
   // PWA: service worker + install prompt
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch((e) => console.error("SW fail", e));
+    // If a newer version takes control, reload once so the latest HTML/JS is used
+    // automatically - the user never has to hard-refresh. The very first claim on a
+    // brand-new install is adopted silently; later version changes reload the page.
+    let hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (reloading) return;
+      if (!hadController) { hadController = true; return; }
+      reloading = true;
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>⬆️ تحديث جديد... إعادة التحميل</span>`);
+      location.reload();
+    });
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+      // Check for a redeploy now, every minute, and when the tab is focused again.
+      const check = () => reg.update().catch(() => {});
+      check();
+      setInterval(check, 60000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+      window.addEventListener("focus", check);
+    }).catch((e) => console.error("SW fail", e));
   }
   let deferredPrompt = null;
   const installBtn = document.getElementById("installBtn");
