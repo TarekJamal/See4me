@@ -203,6 +203,7 @@
       <button id="snapBtn" disabled aria-label="وصف الآن" title="وصف الآن">📸<br><small>وصف</small></button>
       <button id="ocrBtn" aria-label="قراءة نص" title="قراءة نص">🔤<br><small>نص</small></button>
       <button id="colorBtn" aria-label="كشف اللون" title="كشف اللون">🎨<br><small>لون</small></button>
+      <button id="faceBtn" aria-label="تعرف على شخص" title="تعرف على شخص">👤<br><small>شخص</small></button>
       <button id="sosBtn" aria-label="طوارئ" class="danger" title="طوارئ">🆘<br><small>SOS</small></button>
       <button id="callBtn" aria-label="اتصال طوارئ" class="danger" title="اتصال">📞<br><small>اتصال</small></button>
       <button id="muteBtn" aria-label="كتم/تفعيل الصوت" title="كتم">🔇<br><small>كتم</small></button>
@@ -321,6 +322,29 @@
       o.connect(g); g.connect(audioCtx.destination);
       o.start();
       setTimeout(() => { o.stop(); }, dur || 150);
+    } catch (e) {}
+  }
+  function alertSound(kind) {
+    if (muted) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (kind === "danger") {
+        // two-tone siren
+        const o1 = audioCtx.createOscillator(); const g1 = audioCtx.createGain();
+        o1.type = "sawtooth"; o1.frequency.value = 880; g1.gain.value = 0.2;
+        o1.connect(g1); g1.connect(audioCtx.destination); o1.start();
+        setTimeout(() => { o1.frequency.value = 660; }, 150);
+        setTimeout(() => { o1.stop(); }, 350);
+        setTimeout(() => {
+          const o2 = audioCtx.createOscillator(); const g2 = audioCtx.createGain();
+          o2.type = "sawtooth"; o2.frequency.value = 880; g2.gain.value = 0.2;
+          o2.connect(g2); g2.connect(audioCtx.destination); o2.start();
+          setTimeout(() => { o2.frequency.value = 660; }, 150);
+          setTimeout(() => { o2.stop(); }, 350);
+        }, 400);
+      } else {
+        beep(660, 120);
+      }
     } catch (e) {}
   }
 
@@ -483,13 +507,15 @@
         speak("تنبيه! " + name + " قريب جداً أمامك.", true);
         if (vibrate.checked) {
           if (navigator.vibrate) navigator.vibrate([400, 100, 400, 100, 400]);
-          else { beep(880, 150); setTimeout(() => beep(880, 150), 250); }
+          alertSound("danger");
+        } else {
+          alertSound("danger");
         }
         setStatus("⚠️ " + name + " قريب جداً", "danger");
         countBadge.className = "badge danger";
       } else if (close && vibrate.checked) {
         if (navigator.vibrate) navigator.vibrate(120);
-        else beep(660, 100);
+        alertSound("warn");
       }
     }
 
@@ -691,6 +717,112 @@
   }
   document.getElementById("colorBtn").addEventListener("click", detectColor);
 
+  // Face recognition (on-demand, lazy-loaded)
+  let faceApiLoaded = false;
+  let faceModelsLoaded = false;
+  async function loadFaceApi() {
+    if (faceApiLoaded) return;
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js";
+    document.head.appendChild(s);
+    await new Promise((res, rej) => { s.onload = res; s.onerror = rej; });
+    faceApiLoaded = true;
+  }
+  async function loadFaceModels() {
+    if (faceModelsLoaded) return;
+    const MODEL_URL = "https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights";
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+    await faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+    faceModelsLoaded = true;
+  }
+  function getKnownFaces() {
+    try { return JSON.parse(localStorage.getItem("see4me_faces") || "[]"); } catch (e) { return []; }
+  }
+  function saveKnownFaces(list) {
+    try { localStorage.setItem("see4me_faces", JSON.stringify(list)); } catch (e) {}
+  }
+  async function recognizeFaces() {
+    if (!running) { speak("ابدأ التحليل أولاً.", true); return; }
+    speak("جاري التعرف على الوجه.", true);
+    try {
+      await loadFaceApi();
+      await loadFaceModels();
+    } catch (e) {
+      console.error(e);
+      speak("فشل تحميل نماذج التعرف على الوجه.", true);
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    let detections = [];
+    try {
+      detections = await faceapi
+        .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions())
+        .withFaceLandmarks()
+        .withAgeAndGender()
+        .withFaceDescriptors();
+    } catch (e) {
+      console.error(e);
+      speak("فشل كشف الوجه.", true);
+      return;
+    }
+    if (!detections.length) {
+      speak("لم يتم العثور على وجه.", true);
+      return;
+    }
+    const known = getKnownFaces();
+    const phrases = [];
+    for (const d of detections) {
+      const age = Math.round(d.age);
+      const gender = d.gender === "male" ? "ذكر" : "أنثى";
+      let name = null;
+      if (known.length) {
+        let best = null, bestDist = 0.6;
+        for (const k of known) {
+          const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(k.descriptor));
+          if (dist < bestDist) { bestDist = dist; best = k; }
+        }
+        if (best) name = best.name;
+      }
+      if (name) {
+        phrases.push(name + "، " + age + " سنة، " + gender);
+      } else {
+        phrases.push("شخص غير معروف، " + age + " سنة، " + gender);
+      }
+    }
+    const text = phrases.join("، ");
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ${text}</span>`);
+    speak(text, true);
+    if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80,40,80]); else beep(900,80); }
+    // Offer to save unknown face
+    const unknownCount = detections.filter((d, i) => {
+      const k = known;
+      let best = null, bestDist = 0.6;
+      for (const kk of k) {
+        const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(kk.descriptor));
+        if (dist < bestDist) { bestDist = dist; best = kk; }
+      }
+      return !best;
+    }).length;
+    if (unknownCount > 0) {
+      setTimeout(() => {
+        const name = prompt("حفظ وجه جديد؟ أدخل اسم الشخص (أو اترك فارغاً للإلغاء):");
+        if (name && name.trim()) {
+          const d = detections[0];
+          const list = getKnownFaces();
+          list.push({ name: name.trim(), descriptor: Array.from(d.descriptor) });
+          saveKnownFaces(list);
+          speak("تم حفظ " + name.trim() + ".", true);
+        }
+      }, 1500);
+    }
+  }
+  document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
+
   // SOS
   function sos() {
     if (!navigator.geolocation) {
@@ -871,7 +1003,7 @@
   const I18N = {
     "ar-SA": {
       start: "ابدأ التحليل", stop: "إيقاف", snap: "وصف الآن", ocr: "قراءة نص",
-      color: "كشف اللون", sos: "طوارئ", call: "اتصال طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
+      color: "كشف اللون", face: "تعرف على شخص", sos: "طوارئ", call: "اتصال طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
       settings: "إظهار أو إخفاء الإعدادات", thrHelp: "شرح عتبة الثقة",
       muteOn: "🔇 كتم", muteOff: "🔊 صوت",
       thrText: "الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).",
@@ -879,7 +1011,7 @@
     },
     "en-US": {
       start: "Start analysis", stop: "Stop", snap: "Describe now", ocr: "Read text",
-      color: "Detect color", sos: "Emergency", call: "Emergency call", mute: "Mute or unmute", install: "Install app",
+      color: "Detect color", face: "Recognize person", sos: "Emergency", call: "Emergency call", mute: "Mute or unmute", install: "Install app",
       settings: "Show or hide settings", thrHelp: "Explain confidence threshold",
       muteOn: "🔇 Mute", muteOff: "🔊 Unmute",
       thrText: "Minimum detection accuracy. Higher = more precise (may miss things). Lower = more detections (may be wrong).",
@@ -887,7 +1019,7 @@
     },
     "fr-FR": {
       start: "Démarrer l'analyse", stop: "Arrêter", snap: "Décrire maintenant", ocr: "Lire le texte",
-      color: "Détecter la couleur", sos: "Urgence", call: "Appel d'urgence", mute: "Muet ou son", install: "Installer l'application",
+      color: "Détecter la couleur", face: "Reconnaître personne", sos: "Urgence", call: "Appel d'urgence", mute: "Muet ou son", install: "Installer l'application",
       settings: "Afficher ou masquer les paramètres", thrHelp: "Expliquer le seuil de confiance",
       muteOn: "🔇 Muet", muteOff: "🔊 Son",
       thrText: "Précision minimale de détection. Plus haut = plus précis (peut manquer). Plus bas = plus de détections (peut se tromper).",
@@ -902,6 +1034,7 @@
     document.getElementById("snapBtn").setAttribute("aria-label", l.snap);
     document.getElementById("ocrBtn").setAttribute("aria-label", l.ocr);
     document.getElementById("colorBtn").setAttribute("aria-label", l.color);
+    document.getElementById("faceBtn").setAttribute("aria-label", l.face);
     document.getElementById("sosBtn").setAttribute("aria-label", l.sos);
     document.getElementById("callBtn").setAttribute("aria-label", l.call);
     document.getElementById("muteBtn").setAttribute("aria-label", l.mute);
