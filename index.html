@@ -273,6 +273,7 @@
   const RECENT_TTL = 7000;
   let tesseractLoaded = false;
   let tesseractWorker = null;
+  let tesseractLang = null;
 
   const langSel = document.getElementById("lang");
   const modelSel = document.getElementById("modelSel");
@@ -634,8 +635,11 @@
         tesseractLoaded = true;
       }
       const { createWorker } = Tesseract;
-      if (!tesseractWorker) {
-        tesseractWorker = await createWorker(langSel.value.startsWith("ar") ? "ara+eng" : "eng");
+      const desiredLang = langSel.value.startsWith("ar") ? "ara+eng" : "eng";
+      if (!tesseractWorker || tesseractLang !== desiredLang) {
+        if (tesseractWorker) { try { await tesseractWorker.terminate(); } catch (e) {} tesseractWorker = null; }
+        tesseractWorker = await createWorker(desiredLang);
+        tesseractLang = desiredLang;
       }
       const canvas = document.createElement("canvas");
       canvas.width = video.videoWidth;
@@ -786,87 +790,85 @@
   async function recognizeFaces() {
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بدء التعرف...</span>`);
     setStatus("جاري التعرف...", "");
-    if (!running) {
-      speak("جاري تشغيل الكاميرا أولاً.", true);
-      await start();
-      if (!running) { speak("تعذر تشغيل الكاميرا.", true); return; }
-      // wait for first frame
-      await new Promise((res) => { const check = () => { if (video.videoWidth) res(); else setTimeout(check, 100); }; check(); });
-    }
-    speak("جاري التعرف على الوجه.", true);
     try {
+      if (!running) {
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 تشغيل الكاميرا...</span>`);
+        speak("جاري تشغيل الكاميرا أولاً.", true);
+        await start();
+        if (!running) { speak("تعذر تشغيل الكاميرا.", true); addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 فشل تشغيل الكاميرا</span>`); return; }
+        await new Promise((res) => { const check = () => { if (video.videoWidth) res(); else setTimeout(check, 100); }; check(); });
+      }
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 تحميل models...</span>`);
+      speak("جاري التعرف على الوجه.", true);
       await loadFaceApi();
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 face-api loaded</span>`);
       await loadFaceModels();
-    } catch (e) {
-      console.error("face load error:", e);
-      speak("فشل تحميل نماذج التعرف على الوجه: " + (e && e.message ? e.message : ""), true);
-      return;
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d").drawImage(video, 0, 0);
-    let detections = [];
-    try {
-      detections = await faceapi
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 models loaded</span>`);
+
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه...</span>`);
+      const detections = await faceapi
         .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions())
         .withFaceLandmarks()
         .withAgeAndGender()
         .withFaceDescriptors();
-    } catch (e) {
-      console.error(e);
-      speak("فشل كشف الوجه.", true);
-      return;
-    }
-    if (!detections.length) {
-      speak("لم يتم العثور على وجه.", true);
-      return;
-    }
-    const known = getKnownFaces();
-    const phrases = [];
-    for (const d of detections) {
-      const age = Math.round(d.age);
-      const gender = d.gender === "male" ? "ذكر" : "أنثى";
-      let name = null;
-      if (known.length) {
+
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 وجوه: ${detections.length}</span>`);
+      if (!detections.length) {
+        speak("لم يتم العثور على وجه.", true);
+        setStatus("جاهز", "ok");
+        return;
+      }
+      const known = getKnownFaces();
+      const phrases = [];
+      for (const d of detections) {
+        const age = Math.round(d.age);
+        const gender = d.gender === "male" ? "ذكر" : "أنثى";
+        let name = null;
+        if (known.length) {
+          let best = null, bestDist = 0.6;
+          for (const k of known) {
+            const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(k.descriptor));
+            if (dist < bestDist) { bestDist = dist; best = k; }
+          }
+          if (best) name = best.name;
+        }
+        phrases.push(name ? (name + "، " + age + " سنة، " + gender) : ("شخص غير معروف، " + age + " سنة، " + gender));
+      }
+      const text = phrases.join("، ");
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ${text}</span>`);
+      speak(text, true);
+      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80,40,80]); else beep(900,80); }
+
+      const hasUnknown = detections.some((d) => {
         let best = null, bestDist = 0.6;
         for (const k of known) {
           const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(k.descriptor));
           if (dist < bestDist) { bestDist = dist; best = k; }
         }
-        if (best) name = best.name;
+        return !best;
+      });
+      if (hasUnknown) {
+        setTimeout(() => {
+          const name = prompt("حفظ وجه جديد؟ أدخل اسم الشخص (أو اترك فارغاً للإلغاء):");
+          if (name && name.trim()) {
+            const d = detections[0];
+            const list = getKnownFaces();
+            list.push({ name: name.trim(), descriptor: Array.from(d.descriptor) });
+            saveKnownFaces(list);
+            speak("تم حفظ " + name.trim() + ".", true);
+          }
+        }, 1500);
       }
-      if (name) {
-        phrases.push(name + "، " + age + " سنة، " + gender);
-      } else {
-        phrases.push("شخص غير معروف، " + age + " سنة، " + gender);
-      }
-    }
-    const text = phrases.join("، ");
-    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ${text}</span>`);
-    speak(text, true);
-    if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([80,40,80]); else beep(900,80); }
-    // Offer to save unknown face
-    const unknownCount = detections.filter((d, i) => {
-      const k = known;
-      let best = null, bestDist = 0.6;
-      for (const kk of k) {
-        const dist = faceapi.euclideanDistance(d.descriptor, new Float32Array(kk.descriptor));
-        if (dist < bestDist) { bestDist = dist; best = kk; }
-      }
-      return !best;
-    }).length;
-    if (unknownCount > 0) {
-      setTimeout(() => {
-        const name = prompt("حفظ وجه جديد؟ أدخل اسم الشخص (أو اترك فارغاً للإلغاء):");
-        if (name && name.trim()) {
-          const d = detections[0];
-          const list = getKnownFaces();
-          list.push({ name: name.trim(), descriptor: Array.from(d.descriptor) });
-          saveKnownFaces(list);
-          speak("تم حفظ " + name.trim() + ".", true);
-        }
-      }, 1500);
+      setStatus("جاهز", "ok");
+    } catch (e) {
+      console.error("recognizeFaces error:", e);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 خطأ: ${e && e.message ? e.message : e}</span>`);
+      speak("خطأ في التعرف: " + (e && e.message ? e.message : ""), true);
+      setStatus("خطأ", "warn");
     }
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
