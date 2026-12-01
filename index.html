@@ -411,16 +411,30 @@
     } catch (e) {
       setStatus("لا يمكن الوصول للكاميرا", "warn");
       addLog("<span class='item'>خطأ: " + e.message + "</span>");
-      speak("لا يمكن الوصول للكاميرا. تحقق من الأذونات.", true);
+      let msg = "لا يمكن الوصول للكاميرا.";
+      if (/timeout/i.test(e.message)) msg = "انتهت مهلة تشغيل الكاميرا. أغلق التطبيقات الأخرى التي تستخدم الكاميرا، أو أعد المحاولة.";
+      else if (/permission/i.test(e.message) || /NotAllowed/i.test(e.message)) msg = "تم رفض إذن الكاميرا. فعّله في إعدادات المتصفح.";
+      else if (/not found/i.test(e.message) || /NotFoundError/i.test(e.message)) msg = "لم يتم العثور على كاميرا.";
+      speak(msg, true);
       return;
     }
     video.srcObject = stream;
-    await video.play();
     const resize = () => {
       overlay.width = video.videoWidth || 640;
       overlay.height = video.videoHeight || 480;
     };
     video.addEventListener("loadedmetadata", resize);
+    try {
+      await Promise.race([
+        video.play(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("Timeout starting video source")), 8000))
+      ]);
+    } catch (e) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+      video.srcObject = null;
+      throw e;
+    }
     resize();
 
     if (!model) {
@@ -770,7 +784,15 @@
     try { localStorage.setItem("see4me_faces", JSON.stringify(list)); } catch (e) {}
   }
   async function recognizeFaces() {
-    if (!running) { speak("ابدأ التحليل أولاً.", true); return; }
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بدء التعرف...</span>`);
+    setStatus("جاري التعرف...", "");
+    if (!running) {
+      speak("جاري تشغيل الكاميرا أولاً.", true);
+      await start();
+      if (!running) { speak("تعذر تشغيل الكاميرا.", true); return; }
+      // wait for first frame
+      await new Promise((res) => { const check = () => { if (video.videoWidth) res(); else setTimeout(check, 100); }; check(); });
+    }
     speak("جاري التعرف على الوجه.", true);
     try {
       await loadFaceApi();
@@ -849,6 +871,8 @@
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
   document.getElementById("faceTest").addEventListener("click", async () => {
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🔧 اختبار التعرف...</span>`);
+    setStatus("اختبار التعرف...", "");
     speak("جاري اختبار التعرف.", true);
     try {
       await loadFaceApi();
