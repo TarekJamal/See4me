@@ -123,13 +123,6 @@
   }
 
   .empty { text-align: center; color: var(--muted); padding: 30px 10px; font-size: 14px; }
-  body.large-text { font-size: 125%; }
-  body.large-text button { font-size: 18px; padding: 14px 20px; }
-  body.large-text .badge { font-size: 14px; }
-  body.high-contrast { background: #000; color: #fff; }
-  body.high-contrast .settings, body.high-contrast .panel { background: #000; border: 2px solid #fff; }
-  body.high-contrast button { border: 2px solid #fff; }
-  body.high-contrast .badge { border: 2px solid #fff; }
 
   @media (max-width: 600px) {
     .settings { width: 190px; top: 8px; left: 8px; }
@@ -175,24 +168,16 @@
       <small id="thrHelpText" style="color:var(--muted);font-size:11px;display:block;margin-top:2px">
         الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).
       </small>
-      <button type="button" id="thrHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 شرح عتبة الثقة</button>
-      <button type="button" id="faceTest" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔧 اختبار التعرف</button>
       <button type="button" id="saveFace" aria-label="حفظ وجه الشخص في الصورة" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">💾 حفظ الوجه</button>
-      <button type="button" id="voiceHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات صوت عربي</button>
       <button type="button" id="voiceTest" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 اختبار صوت</button>
-      <button type="button" id="locHelp" style="background:none;border:none;color:var(--accent2);font-size:11px;padding:0;cursor:pointer">🔊 تعليمات موقع</button>
       <label for="rate">سرعة النطق</label>
       <input type="range" id="rate" min="0.7" max="1.6" step="0.1" value="1.0">
       <div class="toggle"><input type="checkbox" id="describePos" checked> <label for="describePos">وصف الموقع</label></div>
       <div class="toggle"><input type="checkbox" id="speakNew" checked> <label for="speakNew">نطق الكائنات الجديدة فقط</label></div>
-      <div class="toggle"><input type="checkbox" id="dangerAlert" checked> <label for="dangerAlert">تنبيه الاقتراب</label></div>
       <div class="toggle"><input type="checkbox" id="vibrate" checked> <label for="vibrate">اهتزاز</label></div>
       <div class="toggle"><input type="checkbox" id="voiceCmds"> <label for="voiceCmds">أوامر صوتية</label></div>
-      <div class="toggle"><input type="checkbox" id="largeText"> <label for="largeText">نص كبير</label></div>
-      <div class="toggle"><input type="checkbox" id="highContrast"> <label for="highContrast">تباين عالي</label></div>
       <div class="toggle"><input type="checkbox" id="autoStart"> <label for="autoStart">بدء تلقائي عند الفتح</label></div>
       <div class="toggle"><input type="checkbox" id="cloudOcr" checked> <label for="cloudOcr">قراءة النص بدقة عالية (يحتاج إنترنت)</label></div>
-      <small style="color:var(--muted);font-size:11px;display:block;margin:-4px 0 6px">عند التفعيل تُرسل صورة النص إلى خدمة قراءة على الإنترنت وتكون النتيجة أدق بكثير، خاصة العربي. بدون إنترنت يعمل القارئ المحلي تلقائياً.</small>
       <input type="text" id="ocrKey" placeholder="مفتاح مجاني من ocr.space (اختياري)" aria-label="مفتاح خدمة القراءة" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px;margin-bottom:6px">
       <label for="ocrLang">لغة قراءة النص (للقارئ المحلي)</label>
       <select id="ocrLang" aria-label="لغة قراءة النص" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
@@ -201,17 +186,9 @@
         <option value="eng">إنجليزي فقط (أسرع)</option>
       </select>
       <div class="toggle"><input type="checkbox" id="cloudScene" checked> <label for="cloudScene">وصف المشهد بالذكاء الاصطناعي (يحتاج إنترنت)</label></div>
-      <small style="color:var(--muted);font-size:11px;display:block;margin:-4px 0 6px">يصف أي شيء أمامك بالعربي (مش بس 80 فئة). يحتاج مفتاح مجاني من Google AI Studio. عند التفعيل تُرسل الصورة إلى Google. بدون مفتاح يعمل التعرف المحلي.</small>
+      <small style="color:var(--muted);font-size:11px;display:block;margin:-4px 0 6px">مفتاح مجاني من Google AI Studio.</small>
       <input type="text" id="geminiKey" placeholder="مفتاح Google AI Studio (مجاني)" aria-label="مفتاح وصف المشهد" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px;margin-bottom:6px">
       <small style="color:var(--muted);font-size:10px;display:block;margin:-2px 0 6px">احصل عليه من aistudio.google.com/apikey</small>
-      <label for="emNum">رقم طوارئ</label>
-      <input type="tel" id="emNum" value="112" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
-      <label>جهات اتصال طوارئ (اختياري)</label>
-      <input type="text" id="c1name" placeholder="اسم 1" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
-      <input type="tel" id="c1phone" placeholder="هاتف 1" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
-      <input type="text" id="c2name" placeholder="اسم 2" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
-      <input type="tel" id="c2phone" placeholder="هاتف 2" style="width:48%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:4px;margin:2px 1%">
-      <div class="toggle"><input type="checkbox" id="liveLoc"> <label for="liveLoc">مشاركة موقع حي (كل 30s)</label></div>
       <small id="appVer" aria-live="polite" style="color:var(--muted);font-size:11px;display:block;margin-top:8px">الإصدار: ...</small>
     </div>
 
@@ -222,8 +199,6 @@
       <button id="ocrBtn" aria-label="قراءة نص" title="قراءة نص">🔤<br><small>نص</small></button>
       <button id="colorBtn" aria-label="كشف اللون" title="كشف اللون">🎨<br><small>لون</small></button>
       <button id="faceBtn" aria-label="تعرف على شخص" title="تعرف على شخص">👤<br><small>شخص</small></button>
-      <button id="sosBtn" aria-label="طوارئ" class="danger" title="طوارئ">🆘<br><small>SOS</small></button>
-      <button id="callBtn" aria-label="اتصال طوارئ" class="danger" title="اتصال">📞<br><small>اتصال</small></button>
       <button id="muteBtn" aria-label="كتم/تفعيل الصوت" title="كتم">🔇<br><small>كتم</small></button>
       <button id="installBtn" aria-label="تثبيت البرنامج" hidden title="تثبيت">⬇️<br><small>تثبيت</small></button>
       <button id="settingsToggle" aria-label="إظهار/إخفاء الإعدادات" aria-expanded="true" title="إعدادات">⚙️<br><small>إعدادات</small></button>
@@ -244,7 +219,7 @@
   "use strict";
 
   // Bump this together with the service-worker CACHE version on every change.
-  const APP_VERSION = "1.2.1";
+  const APP_VERSION = "1.2.3";
   window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
@@ -307,11 +282,8 @@
   const rate = document.getElementById("rate");
   const describePos = document.getElementById("describePos");
   const speakNew = document.getElementById("speakNew");
-  const dangerAlert = document.getElementById("dangerAlert");
   const vibrate = document.getElementById("vibrate");
   const voiceCmds = document.getElementById("voiceCmds");
-  const largeText = document.getElementById("largeText");
-  const highContrast = document.getElementById("highContrast");
   const autoStart = document.getElementById("autoStart");
   const cloudOcr = document.getElementById("cloudOcr");
   const ocrKey = document.getElementById("ocrKey");
@@ -346,9 +318,6 @@
   });
 
   thr.addEventListener("input", () => thrVal.textContent = thr.value);
-  document.getElementById("thrHelp").addEventListener("click", () => {
-    speak(L().thrSpeak, true);
-  });
 
   function setStatus(text, kind) {
     statusBadge.textContent = text;
@@ -382,30 +351,6 @@
       setTimeout(() => { o.stop(); }, dur || 150);
     } catch (e) {}
   }
-  function alertSound(kind) {
-    if (muted) return;
-    try {
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (kind === "danger") {
-        // two-tone siren
-        const o1 = audioCtx.createOscillator(); const g1 = audioCtx.createGain();
-        o1.type = "sawtooth"; o1.frequency.value = 880; g1.gain.value = 0.2;
-        o1.connect(g1); g1.connect(audioCtx.destination); o1.start();
-        setTimeout(() => { o1.frequency.value = 660; }, 150);
-        setTimeout(() => { o1.stop(); }, 350);
-        setTimeout(() => {
-          const o2 = audioCtx.createOscillator(); const g2 = audioCtx.createGain();
-          o2.type = "sawtooth"; o2.frequency.value = 880; g2.gain.value = 0.2;
-          o2.connect(g2); g2.connect(audioCtx.destination); o2.start();
-          setTimeout(() => { o2.frequency.value = 660; }, 150);
-          setTimeout(() => { o2.stop(); }, 350);
-        }, 400);
-      } else {
-        beep(660, 120);
-      }
-    } catch (e) {}
-  }
-
   function speak(text, priority) {
     if (muted) return;
     if (!("speechSynthesis" in window)) return;
@@ -601,30 +546,6 @@
       }
     });
 
-    // danger alert: any very close object
-    if (dangerAlert.checked) {
-      const veryClose = filtered.find(p => (p.bbox[2]*p.bbox[3])/(W*H) > 0.35);
-      const close = filtered.find(p => {
-        const a = (p.bbox[2]*p.bbox[3])/(W*H);
-        return a > 0.15 && a <= 0.35;
-      });
-      if (veryClose) {
-        const name = labelOf(veryClose.class);
-        speak("تنبيه! " + name + " قريب جداً أمامك.", true);
-        if (vibrate.checked) {
-          if (navigator.vibrate) navigator.vibrate([400, 100, 400, 100, 400]);
-          alertSound("danger");
-        } else {
-          alertSound("danger");
-        }
-        setStatus("⚠️ " + name + " قريب جداً", "danger");
-        countBadge.className = "badge danger";
-      } else if (close && vibrate.checked) {
-        if (navigator.vibrate) navigator.vibrate(120);
-        alertSound("warn");
-      }
-    }
-
     const toSpeak = forceSpeakAll ? filtered : (speakNew.checked ? newLabels : []);
     if (toSpeak.length === 0) return;
 
@@ -763,15 +684,6 @@
     settingsToggle.setAttribute("aria-expanded", String(!hidden));
     settingsToggle.innerHTML = hidden ? "⚙️<br><small>إظهار</small>" : "⚙️<br><small>إعدادات</small>";
     speak(hidden ? "تم إخفاء الإعدادات" : "تم إظهار الإعدادات", true);
-  });
-
-  largeText.addEventListener("change", () => {
-    document.body.classList.toggle("large-text", largeText.checked);
-    speak(largeText.checked ? "تم تفعيل النص الكبير." : "تم تعطيل النص الكبير.", true);
-  });
-  highContrast.addEventListener("change", () => {
-    document.body.classList.toggle("high-contrast", highContrast.checked);
-    speak(highContrast.checked ? "تم تفعيل التباين العالي." : "تم تعطيل التباين العالي.", true);
   });
 
   // OCR
@@ -1357,148 +1269,6 @@
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
   document.getElementById("saveFace").addEventListener("click", saveFaceFlow);
-  document.getElementById("faceTest").addEventListener("click", async () => {
-    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🔧 اختبار التعرف...</span>`);
-    setStatus("اختبار التعرف...", "");
-    speak("جاري اختبار التعرف.", true);
-    try {
-      await loadFaceApi();
-      speak("face-api.js loaded.", true);
-    } catch (e) {
-      speak("فشل تحميل face-api.js: " + e.message, true);
-      console.error(e);
-      return;
-    }
-    try {
-      await loadFaceModels();
-      speak("النماذج loaded. التعرف جاهز.", true);
-    } catch (e) {
-      speak("فشل تحميل النماذج: " + e.message, true);
-      console.error(e);
-    }
-  });
-
-  // SOS
-  function sos() {
-    if (!navigator.geolocation) {
-      speak("تحديد الموقع غير مدعوم في هذا المتصفح.", true);
-      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([200,100,200]); else beep(880,150); }
-      return;
-    }
-    speak("جاري تحديد موقعك...", true);
-    navigator.geolocation.getCurrentPosition((pos) => {
-      const lat = pos.coords.latitude.toFixed(6);
-      const lon = pos.coords.longitude.toFixed(6);
-      const mapsUrl = "https://maps.google.com/?q=" + lat + "," + lon;
-      speak("تم تحديد موقعك. latitude " + lat + ", longitude " + lon + ".", true);
-      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([100,50,100]); else beep(700,80); }
-      const emNum = (document.getElementById("emNum").value || "112").trim();
-      const textMsg = "See4Me SOS — موقعي: " + mapsUrl;
-      // 1) Web Share API (best on mobile)
-      if (navigator.share) {
-        navigator.share({ title: "See4Me SOS", text: textMsg, url: mapsUrl })
-          .catch(() => { tryWhatsAppOrSMS(); });
-        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 SOS: ${lat}, ${lon} (shared)</span>`);
-        return;
-      }
-      tryWhatsAppOrSMS();
-      function tryWhatsAppOrSMS() {
-        const msg = encodeURIComponent(textMsg);
-        const contacts = getContacts();
-        const targets = contacts.length ? contacts : [{ name: "طوارئ", phone: emNum }];
-        const waUrl = "https://wa.me/?text=" + msg;
-        let opened = null;
-        try { opened = window.open(waUrl, "_blank"); } catch (e) { opened = null; }
-        if (!opened) {
-          // Fallback to SMS to all contacts
-          targets.forEach((c, i) => {
-            setTimeout(() => {
-              try { window.location.href = "sms:" + c.phone + "?body=" + msg; } catch (e) {}
-            }, i * 1200);
-          });
-          if (targets.length === 0) speak("افتح WhatsApp أو الرسائل يدوياً وشارك: " + mapsUrl, true);
-        }
-      }
-      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 SOS: ${lat}, ${lon}</span>`);
-    }, (err) => {
-      let m = err.message;
-      if (err.code === 1) m = "تم رفض إذن الموقع. فعّله في إعدادات المتصفح.";
-      else if (err.code === 2) m = "الموقع غير متاح.";
-      else if (err.code === 3) m = "انتهت مهلة تحديد الموقع.";
-      speak("تعذر تحديد الموقع: " + m, true);
-      if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([300,100,300]); else beep(400,200); }
-      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🆘 خطأ: ${m}</span>`);
-    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
-  }
-  document.getElementById("sosBtn").addEventListener("click", sos);
-
-  document.getElementById("callBtn").addEventListener("click", () => {
-    const num = (document.getElementById("emNum").value || "112").trim();
-    if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(200); else beep(700, 120); }
-    speak("جاري الاتصال بـ " + num, true);
-    try { window.location.href = "tel:" + num; } catch (e) {}
-  });
-
-  const emNumInput = document.getElementById("emNum");
-  try { const saved = localStorage.getItem("see4me_emnum"); if (saved) emNumInput.value = saved; } catch (e) {}
-  emNumInput.addEventListener("change", () => {
-    try { localStorage.setItem("see4me_emnum", emNumInput.value.trim()); } catch (e) {}
-  });
-
-  // Contacts persistence
-  const contactFields = ["c1name","c1phone","c2name","c2phone"];
-  contactFields.forEach((id) => {
-    const el = document.getElementById(id);
-    try { const v = localStorage.getItem("see4me_" + id); if (v) el.value = v; } catch (e) {}
-    el.addEventListener("change", () => {
-      try { localStorage.setItem("see4me_" + id, el.value.trim()); } catch (e) {}
-    });
-  });
-
-  function getContacts() {
-    const list = [];
-    for (let i = 1; i <= 2; i++) {
-      const name = (document.getElementById("c" + i + "name").value || "").trim();
-      const phone = (document.getElementById("c" + i + "phone").value || "").trim();
-      if (phone) list.push({ name: name || ("جهة " + i), phone });
-    }
-    return list;
-  }
-
-  // Live location sharing
-  let watchId = null;
-  let liveTimer = null;
-  const liveLoc = document.getElementById("liveLoc");
-  function startLiveLoc() {
-    if (!navigator.geolocation) { speak("تحديد الموقع غير مدعوم.", true); liveLoc.checked = false; return; }
-    if (watchId !== null) return;
-    speak("بدأ مشاركة الموقع الحي. سأنطق موقعك كل 30 ثانية.", true);
-    if (vibrate.checked && navigator.vibrate) navigator.vibrate([100,50,100]);
-    watchId = navigator.geolocation.watchPosition((pos) => {
-      const lat = pos.coords.latitude.toFixed(6);
-      const lon = pos.coords.longitude.toFixed(6);
-      // speak every 30s handled by timer; store latest
-      window.__lastLoc = { lat, lon };
-    }, (err) => {
-      speak("تعذر تحديد الموقع: " + err.message, true);
-    }, { enableHighAccuracy: true, maximumAge: 10000 });
-    liveTimer = setInterval(() => {
-      if (window.__lastLoc) {
-        const { lat, lon } = window.__lastLoc;
-        speak("موقعك الحالي: latitude " + lat + ", longitude " + lon + ".", true);
-      }
-    }, 30000);
-  }
-  function stopLiveLoc() {
-    if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
-    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
-    speak("تم إيقاف مشاركة الموقع الحي.", true);
-  }
-  liveLoc.addEventListener("change", () => {
-    if (liveLoc.checked) startLiveLoc(); else stopLiveLoc();
-    try { localStorage.setItem("see4me_liveloc", liveLoc.checked ? "1" : "0"); } catch (e) {}
-  });
-  try { if (localStorage.getItem("see4me_liveloc") === "1") { liveLoc.checked = true; setTimeout(() => startLiveLoc(), 1000); } } catch (e) {}
 
   // Voice commands
   let recognition = null;
@@ -1511,7 +1281,6 @@
     else if (/احفظ|حفظ|save/.test(t)) { saveFaceFlow(); }
     else if (/لون|color/.test(t)) { detectColor(); }
     else if (/كتم|mute/.test(t)) { document.getElementById("muteBtn").click(); }
-    else if (/طوارئ|sos|emergency|help|مساعدة/.test(t)) { sos(); }
     else if (/إعدادات|settings/.test(t)) { settingsToggle.click(); }
     else { speak("لم أفهم الأمر: " + text, true); }
   }
@@ -1546,7 +1315,7 @@
         }
       };
       recognition.onend = () => { if (voiceCmds.checked) { try { recognition.start(); } catch (e) {} } };
-      try { recognition.start(); speak("الأوامر الصوتية مفعلة. قل: ابدأ، إيقاف، صف، اقرأ، لون، كتم، طوارئ.", true); }
+      try { recognition.start(); speak("الأوامر الصوتية مفعلة. قل: ابدأ، إيقاف، صف، اقرأ، لون، كتم.", true); }
       catch (e) { speak("تعذر تفعيل الأوامر الصوتية.", true); voiceCmds.checked = false; }
     } else {
       if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
@@ -1559,27 +1328,24 @@
   const I18N = {
     "ar-SA": {
       start: "ابدأ التحليل", stop: "إيقاف", snap: "وصف المشهد بالذكاء الاصطناعي", ocr: "قراءة نص",
-      color: "كشف اللون", face: "تعرف على شخص", sos: "طوارئ", call: "اتصال طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
-      settings: "إظهار أو إخفاء الإعدادات", thrHelp: "شرح عتبة الثقة",
+      color: "كشف اللون", face: "تعرف على شخص", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
+      settings: "إظهار أو إخفاء الإعدادات",
       muteOn: "🔇 كتم", muteOff: "🔊 صوت",
       thrText: "الحد الأدنى لدقة الكشف. أعلى = كشف أدق (قد يفوت أشياء). أدنى = كشف أكثر (قد يخطئ).",
-      thrSpeak: "عتبة الثقة هي الحد الأدنى لدقة كشف جسم. قيمة 0.55 تعني أن النموذج يقبل فقط الأشياء التي يثق بها بنسبة 55 بالمئة أو أكثر. ارفع القيمة لتقليل الأخطاء، أو خفّضها للكشف عن المزيد.",
     },
     "en-US": {
       start: "Start analysis", stop: "Stop", snap: "Describe scene with AI", ocr: "Read text",
-      color: "Detect color", face: "Recognize person", sos: "Emergency", call: "Emergency call", mute: "Mute or unmute", install: "Install app",
-      settings: "Show or hide settings", thrHelp: "Explain confidence threshold",
+      color: "Detect color", face: "Recognize person", mute: "Mute or unmute", install: "Install app",
+      settings: "Show or hide settings",
       muteOn: "🔇 Mute", muteOff: "🔊 Unmute",
       thrText: "Minimum detection accuracy. Higher = more precise (may miss things). Lower = more detections (may be wrong).",
-      thrSpeak: "Confidence threshold is the minimum accuracy for detecting an object. 0.55 means the model only accepts objects it is at least 55 percent sure about. Raise it to reduce mistakes, or lower it to detect more.",
     },
     "fr-FR": {
       start: "Démarrer l'analyse", stop: "Arrêter", snap: "Décrire la scène avec l'IA", ocr: "Lire le texte",
-      color: "Détecter la couleur", face: "Reconnaître personne", sos: "Urgence", call: "Appel d'urgence", mute: "Muet ou son", install: "Installer l'application",
-      settings: "Afficher ou masquer les paramètres", thrHelp: "Expliquer le seuil de confiance",
+      color: "Détecter la couleur", face: "Reconnaître personne", mute: "Muet ou son", install: "Installer l'application",
+      settings: "Afficher ou masquer les paramètres",
       muteOn: "🔇 Muet", muteOff: "🔊 Son",
       thrText: "Précision minimale de détection. Plus haut = plus précis (peut manquer). Plus bas = plus de détections (peut se tromper).",
-      thrSpeak: "Le seuil de confiance est la précision minimale pour détecter un objet. 0.55 signifie que le modèle n'accepte que les objets dont il est sûr à au moins 55 pourcent. Augmentez pour réduire les erreurs, diminuez pour détecter plus.",
     },
   };
   function L() { return I18N[langSel.value] || I18N["ar-SA"]; }
@@ -1591,12 +1357,9 @@
     document.getElementById("ocrBtn").setAttribute("aria-label", l.ocr);
     document.getElementById("colorBtn").setAttribute("aria-label", l.color);
     document.getElementById("faceBtn").setAttribute("aria-label", l.face);
-    document.getElementById("sosBtn").setAttribute("aria-label", l.sos);
-    document.getElementById("callBtn").setAttribute("aria-label", l.call);
     document.getElementById("muteBtn").setAttribute("aria-label", l.mute);
     document.getElementById("installBtn").setAttribute("aria-label", l.install);
     document.getElementById("settingsToggle").setAttribute("aria-label", l.settings);
-    document.getElementById("thrHelp").textContent = "🔊 " + l.thrHelp;
     document.getElementById("thrHelpText").textContent = l.thrText;
     const muteLabel = muted ? l.muteOff : l.muteOn;
     document.getElementById("muteBtn").innerHTML = muteLabel.split(" ")[0] + "<br><small>" + (muteLabel.split(" ")[1] || "") + "</small>";
@@ -1621,13 +1384,6 @@
   langSel.addEventListener("change", updateVoiceStatus);
   updateVoiceStatus();
 
-  document.getElementById("voiceHelp").addEventListener("click", () => {
-    const msg = langSel.value.startsWith("ar")
-      ? "للحصول على صوت عربي: في Android، الإعدادات → Google → Text-to-speech → تثبيت بيانات الصوت → العربية. في iPhone، الإعدادات → إمكانية الوصول → المحتوى الملفوظ → الأصوات → العربية → تحميل."
-      : "To get an Arabic voice: Android: Settings → Google → Text-to-speech → Install voice data → Arabic. iPhone: Settings → Accessibility → Spoken Content → Voices → Arabic → Download.";
-    speak(msg, true);
-  });
-
   document.getElementById("voiceTest").addEventListener("click", () => {
     const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
     const arVoices = voices.filter(v => v.lang.startsWith("ar"));
@@ -1638,11 +1394,6 @@
     } else {
       speak("No Arabic voice installed. Please download Arabic voice from system settings.", true);
     }
-  });
-
-  document.getElementById("locHelp").addEventListener("click", () => {
-    const msg = "لتفعيل الموقع: Chrome Android: ⋮ → إعدادات الموقع → Location → السماح. iPhone Safari: الإعدادات → Safari → الموقع → السماح. على الحاسوب: اضغط أيقونة القفل/الموقع بجانب URL → Location → Allow. ثم أعد تحميل الصفحة.";
-    speak(msg, true);
   });
 
   // auto-start
