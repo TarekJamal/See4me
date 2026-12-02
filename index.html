@@ -107,6 +107,7 @@
     background: rgba(20,26,43,.85); backdrop-filter: blur(8px);
     border: 1px solid #2a3558; border-radius: 14px;
     padding: 12px; width: 270px;
+    max-height: calc(100vh - 24px); overflow-y: auto;
     transition: opacity .2s, transform .2s;
   }
   .settings.hidden { opacity: 0; pointer-events: none; transform: translateY(-10px); }
@@ -199,6 +200,10 @@
         <option value="ara">عربي فقط (أسرع)</option>
         <option value="eng">إنجليزي فقط (أسرع)</option>
       </select>
+      <div class="toggle"><input type="checkbox" id="cloudScene" checked> <label for="cloudScene">وصف المشهد بالذكاء الاصطناعي (يحتاج إنترنت)</label></div>
+      <small style="color:var(--muted);font-size:11px;display:block;margin:-4px 0 6px">يصف أي شيء أمامك بالعربي (مش بس 80 فئة). يحتاج مفتاح مجاني من Google AI Studio. عند التفعيل تُرسل الصورة إلى Google. بدون مفتاح يعمل التعرف المحلي.</small>
+      <input type="text" id="geminiKey" placeholder="مفتاح Google AI Studio (مجاني)" aria-label="مفتاح وصف المشهد" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px;margin-bottom:6px">
+      <small style="color:var(--muted);font-size:10px;display:block;margin:-2px 0 6px">احصل عليه من aistudio.google.com/apikey</small>
       <label for="emNum">رقم طوارئ</label>
       <input type="tel" id="emNum" value="112" style="width:100%;background:#0b0f1a;color:var(--text);border:1px solid #2a3558;border-radius:8px;padding:6px">
       <label>جهات اتصال طوارئ (اختياري)</label>
@@ -239,7 +244,7 @@
   "use strict";
 
   // Bump this together with the service-worker CACHE version on every change.
-  const APP_VERSION = "1.1.2";
+  const APP_VERSION = "1.2.1";
   window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
@@ -289,6 +294,8 @@
   let warnedNoVoice = false;
   let recent = new Map();
   const RECENT_TTL = 7000;
+  let emptySince = 0;
+  let lastEmptyHint = 0;
   let tesseractLoaded = false;
   let tesseractWorker = null;
   let tesseractLang = null;
@@ -320,6 +327,22 @@
   ocrKey.addEventListener("change", () => {
     try { localStorage.setItem("see4me_ocrkey", ocrKey.value.trim()); } catch (e) {}
     speak("تم حفظ المفتاح.", true);
+  });
+  const cloudScene = document.getElementById("cloudScene");
+  const geminiKey = document.getElementById("geminiKey");
+  let sceneKeyHintShown = false;
+  try {
+    if (localStorage.getItem("see4me_cloudscene") === "0") cloudScene.checked = false;
+    const savedGem = localStorage.getItem("see4me_geminikey");
+    if (savedGem) geminiKey.value = savedGem;
+  } catch (e) {}
+  cloudScene.addEventListener("change", () => {
+    try { localStorage.setItem("see4me_cloudscene", cloudScene.checked ? "1" : "0"); } catch (e) {}
+    speak(cloudScene.checked ? "تم تفعيل وصف المشهد بالذكاء الاصطناعي." : "تم تعطيل وصف المشهد. سيتم استخدام التعرف المحلي.", true);
+  });
+  geminiKey.addEventListener("change", () => {
+    try { localStorage.setItem("see4me_geminikey", geminiKey.value.trim()); } catch (e) {}
+    speak(geminiKey.value.trim() ? "تم حفظ مفتاح وصف المشهد." : "تم مسح المفتاح. سيتم استخدام التعرف المحلي.", true);
   });
 
   thr.addEventListener("input", () => thrVal.textContent = thr.value);
@@ -428,7 +451,15 @@
     speak("جاري تحميل النموذج.", true);
     announce("جاري تحميل نموذج الذكاء الاصطناعي");
     const base = modelSel.value === "lite" ? "lite_mobilenet_v2" : "mobilenet_v2";
-    model = await cocoSsd.load({ base });
+    try {
+      model = await cocoSsd.load({ base });
+    } catch (e) {
+      console.error("coco-ssd load failed", e);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 تعذر تحميل نموذج الذكاء الاصطناعي (${e && e.message ? e.message : e})</span>`);
+      setStatus("تعذر تحميل النموذج", "warn");
+      speak("تعذر تحميل نموذج الذكاء الاصطناعي. تأكد من اتصال الإنترنت ثم اضغط ابدأ مرة أخرى.", true);
+      throw e;
+    }
     setStatus("جاهز", "ok");
     announce("النموذج جاهز");
     speak("النموذج جاهز", true);
@@ -482,8 +513,13 @@
     resize();
 
     if (!model) {
-      await tf.setBackend("webgl");
-      await tf.ready();
+      try {
+        await tf.setBackend("webgl");
+        await tf.ready();
+      } catch (e) {
+        console.warn("webgl backend failed, using cpu", e && e.message);
+        try { await tf.setBackend("cpu"); await tf.ready(); } catch (e2) { console.warn("cpu backend failed", e2 && e2.message); }
+      }
       await loadModel();
     }
 
@@ -493,6 +529,8 @@
     running = true;
     setStatus("يعمل", "ok");
     recent.clear();
+    emptySince = 0;
+    lastEmptyHint = 0;
     speak("بدأ التحليل. وجّه الكاميرا نحو الأشياء.", true);
     loop();
   }
@@ -537,8 +575,17 @@
     countBadge.textContent = filtered.length + " كائن";
     if (filtered.length === 0) {
       countBadge.className = "badge";
+      // If nothing has been recognized for a while, give one practical hint.
+      const nowEmpty = Date.now();
+      if (!emptySince) emptySince = nowEmpty;
+      if (nowEmpty - emptySince > 12000 && nowEmpty - lastEmptyHint > 60000) {
+        lastEmptyHint = nowEmpty;
+        speak("لم أتعرف على شيء بعد. جرّب شيئاً شائعاً مثل كرسي أو كوب أو هاتف أو شخص، أو قرّب الكاميرا.", false);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>💡 لم أتعرف على شيء — جرّب كرسي/كوب/هاتف أو قرّب الكاميرا</span>`);
+      }
       return;
     }
+    emptySince = 0;
     countBadge.className = "badge ok";
 
     const now = Date.now();
@@ -627,10 +674,76 @@
     rafId = requestAnimationFrame(loop);
   }
 
-  document.getElementById("snapBtn").addEventListener("click", async () => {
-    if (!running) return;
+  // --- Cloud scene description (Google Gemini) ---------------------------
+  // Gives a natural Arabic description of anything in view, unlike the local
+  // COCO-SSD model which only knows 80 classes. Falls back to local detection.
+  const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+  async function cloudDescribeScene() {
+    const c = buildCloudCanvas();
+    if (!c) throw new Error("الكاميرا غير جاهزة");
+    const dataUrl = c.toDataURL("image/jpeg", 0.8);
+    const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    const prompt = "أنت مساعد صوتي لكفيف. صف ما أمامه بالعربية الفصحى في جملة أو جملتين قصيرتين (بحد أقصى 40 كلمة). اذكر أهم الأشياء وأماكنها (أمام، يمين، يسار) وأي خطر محتمل. لا تبدأ بعبارة 'في الصورة' ولا تذكر أنك ذكاء اصطناعي.";
+    const body = {
+      contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: base64 } }] }],
+      generationConfig: { temperature: 0.3, maxOutputTokens: 180 },
+    };
+    let lastErr = null;
+    for (const modelName of GEMINI_MODELS) {
+      try {
+        const res = await withTimeout(fetch(
+          "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent?key=" + encodeURIComponent(geminiKey.value.trim()),
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+        ), 25000, "gemini");
+        const j = await res.json();
+        if (!res.ok) { lastErr = new Error((j.error && j.error.message) || ("HTTP " + res.status)); continue; }
+        const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+        const text = parts.map((p) => p.text || "").join("").trim();
+        if (text) return text;
+        lastErr = new Error("لم يصل وصف");
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("فشل وصف المشهد");
+  }
+
+  async function describeScene() {
+    const key = geminiKey.value.trim();
+    if (cloudScene.checked && key && navigator.onLine) {
+      setStatus("وصف المشهد...", "");
+      speak("جاري وصف المشهد.", true);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 وصف المشهد بالذكاء الاصطناعي...</span>`);
+      const t0 = performance.now();
+      try {
+        const text = await cloudDescribeScene();
+        const ms = Math.round(performance.now() - t0);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 ${text} (AI · ${ms}ms)</span>`);
+        speak(text, true);
+        announce(text);
+        setStatus(running ? "يعمل" : "جاهز", "ok");
+        if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(60); else beep(900, 60); }
+        return;
+      } catch (e) {
+        console.warn("cloud scene failed", e);
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 تعذر الوصف السحابي، استخدام التعرف المحلي</span>`);
+        speak("تعذر وصف المشهد. سأستخدم التعرف المحلي.", true);
+      }
+    } else if (cloudScene.checked && !key && !sceneKeyHintShown) {
+      sceneKeyHintShown = true;
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 أضف مفتاح Google AI Studio في الإعدادات لوصف أي شيء</span>`);
+      speak("لوصف أي شيء بدقة، أضف مفتاح Google AI Studio المجاني من الإعدادات. سأستخدم التعرف المحلي الآن.", false);
+    }
     recent.clear();
     await detectOnce(true);
+    setStatus(running ? "يعمل" : "جاهز", "ok");
+  }
+
+  document.getElementById("snapBtn").addEventListener("click", async () => {
+    if (!running) {
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📸 ابدأ التحليل أولاً (زر ابدأ)</span>`);
+      speak("ابدأ التحليل أولاً.", true);
+      return;
+    }
+    await describeScene();
   });
 
   document.getElementById("startBtn").addEventListener("click", start);
@@ -1393,7 +1506,7 @@
     const t = text.toLowerCase();
     if (/ابدأ|start|begin/.test(t)) { if (!running) start(); }
     else if (/إيقاف|stop|halt/.test(t)) { if (running) stop(); }
-    else if (/صف|describe|snapshot|وصف/.test(t)) { if (running) { recent.clear(); detectOnce(true); } }
+    else if (/صف|describe|snapshot|وصف/.test(t)) { if (running) describeScene(); }
     else if (/اقرأ|read|ocr|نص/.test(t)) { document.getElementById("ocrBtn").click(); }
     else if (/احفظ|حفظ|save/.test(t)) { saveFaceFlow(); }
     else if (/لون|color/.test(t)) { detectColor(); }
@@ -1445,7 +1558,7 @@
   // i18n labels for TalkBack
   const I18N = {
     "ar-SA": {
-      start: "ابدأ التحليل", stop: "إيقاف", snap: "وصف الآن", ocr: "قراءة نص",
+      start: "ابدأ التحليل", stop: "إيقاف", snap: "وصف المشهد بالذكاء الاصطناعي", ocr: "قراءة نص",
       color: "كشف اللون", face: "تعرف على شخص", sos: "طوارئ", call: "اتصال طوارئ", mute: "كتم أو تفعيل الصوت", install: "تثبيت البرنامج",
       settings: "إظهار أو إخفاء الإعدادات", thrHelp: "شرح عتبة الثقة",
       muteOn: "🔇 كتم", muteOff: "🔊 صوت",
@@ -1453,7 +1566,7 @@
       thrSpeak: "عتبة الثقة هي الحد الأدنى لدقة كشف جسم. قيمة 0.55 تعني أن النموذج يقبل فقط الأشياء التي يثق بها بنسبة 55 بالمئة أو أكثر. ارفع القيمة لتقليل الأخطاء، أو خفّضها للكشف عن المزيد.",
     },
     "en-US": {
-      start: "Start analysis", stop: "Stop", snap: "Describe now", ocr: "Read text",
+      start: "Start analysis", stop: "Stop", snap: "Describe scene with AI", ocr: "Read text",
       color: "Detect color", face: "Recognize person", sos: "Emergency", call: "Emergency call", mute: "Mute or unmute", install: "Install app",
       settings: "Show or hide settings", thrHelp: "Explain confidence threshold",
       muteOn: "🔇 Mute", muteOff: "🔊 Unmute",
@@ -1461,7 +1574,7 @@
       thrSpeak: "Confidence threshold is the minimum accuracy for detecting an object. 0.55 means the model only accepts objects it is at least 55 percent sure about. Raise it to reduce mistakes, or lower it to detect more.",
     },
     "fr-FR": {
-      start: "Démarrer l'analyse", stop: "Arrêter", snap: "Décrire maintenant", ocr: "Lire le texte",
+      start: "Démarrer l'analyse", stop: "Arrêter", snap: "Décrire la scène avec l'IA", ocr: "Lire le texte",
       color: "Détecter la couleur", face: "Reconnaître personne", sos: "Urgence", call: "Appel d'urgence", mute: "Muet ou son", install: "Installer l'application",
       settings: "Afficher ou masquer les paramètres", thrHelp: "Expliquer le seuil de confiance",
       muteOn: "🔇 Muet", muteOff: "🔊 Son",
