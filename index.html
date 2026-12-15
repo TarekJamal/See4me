@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>See4Me — رؤية للجميع</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
@@ -57,7 +59,7 @@
     display: flex; gap: 8px; z-index: 5;
   }
   .badge {
-    background: rgba(20,26,43,.75); backdrop-filter: blur(6px);
+    background: #141a2b;
     border: 1px solid #2a3558; border-radius: 999px;
     padding: 6px 12px; font-size: 12px; color: var(--text);
   }
@@ -68,7 +70,7 @@
   .toolbar-side {
     position: absolute; top: 50%; right: 10px; transform: translateY(-50%);
     display: flex; flex-direction: column; gap: 8px; z-index: 7;
-    background: rgba(20,26,43,.6); backdrop-filter: blur(6px);
+    background: #141a2b;
     padding: 8px; border-radius: 14px; border: 1px solid #2a3558;
   }
   .toolbar-side button {
@@ -93,7 +95,7 @@
   .panel {
     position: absolute; bottom: 12px; left: 12px; right: 72px;
     max-height: 30%; overflow: auto;
-    background: rgba(20,26,43,.85); backdrop-filter: blur(8px);
+    background: #10182b;
     border: 1px solid #2a3558; border-radius: 14px;
     padding: 12px 14px; z-index: 4;
   }
@@ -104,7 +106,7 @@
 
   .settings {
     position: absolute; top: 12px; left: 12px; z-index: 6;
-    background: rgba(20,26,43,.85); backdrop-filter: blur(8px);
+    background: #121a2e;
     border: 1px solid #2a3558; border-radius: 14px;
     padding: 12px; width: 270px;
     max-height: calc(100vh - 24px); overflow-y: auto;
@@ -212,14 +214,12 @@
   <div id="live" class="sr-only" aria-live="assertive"></div>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <script>
 (() => {
   "use strict";
 
   // Bump this together with the service-worker CACHE version on every change.
-  const APP_VERSION = "1.2.3";
+  const APP_VERSION = "1.3.1";
   window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
@@ -261,9 +261,15 @@
   let model = null;
   let stream = null;
   let running = false;
-  let rafId = null;
-  let lastDetect = 0;
-  let frameCount = 0;
+  let loopTimer = null;
+  let detectSuspended = false;
+  let lastVideoTime = -1;
+  let lastDetectMs = 120;
+  let completedDetects = 0;
+  let detectCanvas = null;
+  let detectCtx = null;
+  let lastCountText = "";
+  let lastFpsText = "";
   let fpsTimer = performance.now();
   let muted = false;
   let warnedNoVoice = false;
@@ -351,14 +357,29 @@
       setTimeout(() => { o.stop(); }, dur || 150);
     } catch (e) {}
   }
+  let cachedVoices = [];
+  let cachedVoiceByLang = {};
+  let lastSpeakAt = 0;
+  function refreshVoices() {
+    try { cachedVoices = window.speechSynthesis ? window.speechSynthesis.getVoices() : []; } catch (e) { cachedVoices = []; }
+    cachedVoiceByLang = {};
+  }
   function speak(text, priority) {
     if (muted) return;
     if (!("speechSynthesis" in window)) return;
+    const now = performance.now();
+    // Non-urgent detection speech: never build a stale queue backlog. If the
+    // synthesizer is busy or we spoke very recently, skip this round entirely.
+    if (!priority) {
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) return;
+      if (now - lastSpeakAt < 2000) return;
+    }
     if (langSel.value.startsWith("ar") && !hasVoiceFor(langSel.value) && !warnedNoVoice) {
       warnedNoVoice = true;
       const u = new SpeechSynthesisUtterance("Arabic voice not installed. Please download it from system settings.");
       u.lang = "en-US";
       window.speechSynthesis.speak(u);
+      lastSpeakAt = now;
       return;
     }
     if (priority) window.speechSynthesis.cancel();
@@ -366,9 +387,14 @@
     u.lang = langSel.value;
     u.rate = parseFloat(rate.value);
     u.pitch = 1.0;
-    const voices = window.speechSynthesis.getVoices();
-    const match = voices.find(v => v.lang === langSel.value || v.lang.startsWith(langSel.value.split("-")[0]));
+    if (!cachedVoices.length) refreshVoices();
+    let match = cachedVoiceByLang[langSel.value];
+    if (match === undefined) {
+      match = cachedVoices.find(v => v.lang === langSel.value || v.lang.startsWith(langSel.value.split("-")[0])) || null;
+      cachedVoiceByLang[langSel.value] = match;
+    }
     if (match) u.voice = match;
+    lastSpeakAt = now;
     window.speechSynthesis.speak(u);
   }
 
@@ -391,6 +417,99 @@
     return { horiz, dist, area };
   }
 
+  // TF.js + COCO-SSD are loaded lazily (see ensureDetectionLibs) instead of as
+  // blocking <script> tags, so the page paints instantly and the heavy files
+  // only download when the user actually starts analysis. An idle preload
+  // (below) usually hides even that.
+  let detectionLibsPromise = null;
+  let modelReadyPromise = null;
+  let modelLoadReported = false;
+  // True when WebGL is software-rendered (SwiftShader/llvmpipe) or unavailable:
+  // shader compilation there can freeze the main thread, and a
+  // setTimeout-based timeout never fires while the thread is blocked.
+  // Such environments use the CPU backend from the start instead.
+  let preferCpuBackend = false;
+  // face-api runs on its OWN bundled TF.js copy (faceapi.tf, separate from
+  // window.tf above) and is forced onto CPU - see loadFaceModels.
+  let faceCpuBackend = false;
+  function isSoftwareWebGL() {
+    try {
+      const c = document.createElement("canvas");
+      const gl = c.getContext("webgl2") || c.getContext("webgl");
+      if (!gl) return true;
+      const ext = gl.getExtension("WEBGL_debug_renderer_info");
+      const renderer = ext
+        ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "")
+        : String(gl.getParameter(gl.RENDERER) || "");
+      const lose = gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+      const software = /swiftshader|software|llvmpipe|basic render/i.test(renderer);
+      if (software) console.warn("software WebGL renderer:", renderer);
+      return software;
+    } catch (e) {
+      return false;
+    }
+  }
+  function loadScriptOnce(url) {
+    return new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = url;
+      s.onload = () => res();
+      s.onerror = () => rej(new Error("script: " + url));
+      document.head.appendChild(s);
+    });
+  }
+  function ensureDetectionLibs() {
+    if (window.tf && window.cocoSsd) return Promise.resolve();
+    if (!detectionLibsPromise) {
+      detectionLibsPromise = (async () => {
+        if (!window.tf) await loadScriptOnce("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js");
+        if (!window.cocoSsd) await loadScriptOnce("https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js");
+      })().catch((e) => { detectionLibsPromise = null; throw e; });
+    }
+    return detectionLibsPromise;
+  }
+  function ensureModelReady() {
+    if (model) return Promise.resolve(true);
+    if (!modelReadyPromise) {
+      modelReadyPromise = (async () => {
+        try {
+          await ensureDetectionLibs();
+          // On software WebGL (e.g. SwiftShader in headless/test browsers) the
+          // first shader compile can hang the tab indefinitely, so go straight
+          // to the CPU backend. Real GPUs keep the fast WebGL path.
+          preferCpuBackend = isSoftwareWebGL();
+          if (preferCpuBackend) {
+            await tf.setBackend("cpu");
+            await tf.ready();
+          } else {
+            try {
+              await tf.setBackend("webgl");
+              await tf.ready();
+            } catch (e) {
+              console.warn("webgl backend failed, using cpu", e && e.message);
+              preferCpuBackend = true;
+              try { await tf.setBackend("cpu"); await tf.ready(); } catch (e2) { console.warn("cpu backend failed", e2 && e2.message); throw e2; }
+            }
+          }
+          await loadModel();
+          return true;
+        } catch (e) {
+          modelReadyPromise = null;
+          console.error("model ready failed", e);
+          if (!modelLoadReported) {
+            addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 تعذر بدء التحليل (${e && e.message ? e.message : e})</span>`);
+            setStatus("تعذر تحميل النموذج", "warn");
+            speak("تعذر تحميل نموذج الذكاء الاصطناعي. تأكد من اتصال الإنترنت ثم اضغط ابدأ مرة أخرى.", true);
+          }
+          modelLoadReported = false;
+          return false;
+        }
+      })();
+    }
+    return modelReadyPromise;
+  }
+
   async function loadModel() {
     setStatus("تحميل النموذج...", "");
     speak("جاري تحميل النموذج.", true);
@@ -403,6 +522,7 @@
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>🤖 تعذر تحميل نموذج الذكاء الاصطناعي (${e && e.message ? e.message : e})</span>`);
       setStatus("تعذر تحميل النموذج", "warn");
       speak("تعذر تحميل نموذج الذكاء الاصطناعي. تأكد من اتصال الإنترنت ثم اضغط ابدأ مرة أخرى.", true);
+      modelLoadReported = true;
       throw e;
     }
     setStatus("جاهز", "ok");
@@ -422,9 +542,12 @@
   async function doStart() {
     if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(100); else beep(700, 80); }
     speak("جاري بدء الكاميرا.", true);
+    // Load the detection model in parallel with the camera instead of waiting
+    // for the camera first: hides most of the camera startup latency.
+    const modelReady = ensureModelReady();
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
+        video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } },
         audio: false
       });
     } catch (e) {
@@ -442,6 +565,7 @@
       overlay.width = video.videoWidth || 640;
       overlay.height = video.videoHeight || 480;
     };
+    video.removeEventListener("loadedmetadata", resize);
     video.addEventListener("loadedmetadata", resize);
     try {
       await Promise.race([
@@ -457,15 +581,14 @@
     }
     resize();
 
-    if (!model) {
-      try {
-        await tf.setBackend("webgl");
-        await tf.ready();
-      } catch (e) {
-        console.warn("webgl backend failed, using cpu", e && e.message);
-        try { await tf.setBackend("cpu"); await tf.ready(); } catch (e2) { console.warn("cpu backend failed", e2 && e2.message); }
-      }
-      await loadModel();
+    const modelOk = await modelReady;
+    if (!modelOk || !model) {
+      // Model failed (already announced). Release the camera so a retry starts clean.
+      if (stream) { try { stream.getTracks().forEach(t => t.stop()); } catch (err) {} }
+      stream = null;
+      video.srcObject = null;
+      setStatus("تعذر تحميل النموذج", "warn");
+      return;
     }
 
     document.getElementById("startBtn").disabled = true;
@@ -477,13 +600,13 @@
     emptySince = 0;
     lastEmptyHint = 0;
     speak("بدأ التحليل. وجّه الكاميرا نحو الأشياء.", true);
-    loop();
+    startLoop();
   }
 
   function stop() {
     if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate([50, 50, 50]); else beep(500, 60); }
     running = false;
-    if (rafId) cancelAnimationFrame(rafId);
+    clearTimeout(loopTimer);
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null;
     video.srcObject = null;
@@ -497,27 +620,41 @@
   }
 
   async function detectOnce(forceSpeakAll) {
-    if (!model || !video.videoWidth) return;
+    if (!model || !video.videoWidth) return false;
+    const startedAt = performance.now();
     const thrValN = parseFloat(thr.value);
-    const preds = await model.detect(video, 10, thrValN);
+    // Run inference on a reused, downscaled copy of the frame (max 512px on the
+    // long side). COCO-SSD internally resizes to ~320px anyway, so this costs
+    // no accuracy but saves uploading/resizing the full camera frame each time.
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const fit = Math.min(1, 512 / Math.max(vw, vh));
+    const fw = Math.max(1, Math.round(vw * fit)), fh = Math.max(1, Math.round(vh * fit));
+    if (!detectCanvas) { detectCanvas = document.createElement("canvas"); detectCtx = detectCanvas.getContext("2d"); }
+    if (detectCanvas.width !== fw || detectCanvas.height !== fh) { detectCanvas.width = fw; detectCanvas.height = fh; }
+    detectCtx.drawImage(video, 0, 0, fw, fh);
+    const preds = await model.detect(detectCanvas, 10, thrValN);
+    lastDetectMs = performance.now() - startedAt;
+    completedDetects++;
     const W = overlay.width, H = overlay.height;
+    const sx = W / fw, sy = H / fh;
+    // Map boxes back to overlay (video) coordinates once.
+    for (const p of preds) p.bbox = [p.bbox[0] * sx, p.bbox[1] * sy, p.bbox[2] * sx, p.bbox[3] * sy];
     ctx.clearRect(0, 0, W, H);
     const filtered = preds.filter(p => p.score >= thrValN);
 
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 2;
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 14px sans-serif";
     filtered.forEach(p => {
       const [x, y, w, h] = p.bbox;
-      ctx.strokeStyle = "#22d3ee";
-      ctx.lineWidth = 2;
       ctx.strokeRect(x, y, w, h);
-      ctx.fillStyle = "rgba(34,211,238,.15)";
-      ctx.fillRect(x, y, w, h);
-      ctx.fillStyle = "#fff";
-      ctx.font = "bold 14px sans-serif";
       const name = labelOf(p.class);
-      ctx.fillText(name + " " + (p.score * 100).toFixed(0) + "%", x + 4, y + 16);
+      ctx.fillText(name + " " + (p.score * 100).toFixed(0) + "%", x + 4, Math.max(16, y + 16));
     });
 
-    countBadge.textContent = filtered.length + " كائن";
+    const countText = filtered.length + " كائن";
+    if (countText !== lastCountText) { lastCountText = countText; countBadge.textContent = countText; }
     if (filtered.length === 0) {
       countBadge.className = "badge";
       // If nothing has been recognized for a while, give one practical hint.
@@ -579,30 +716,43 @@
     announce(text);
   }
 
-  async function loop() {
+  // Paced detection scheduler (replaces the old rAF loop): inference runs
+  // back-to-back at a rate the device can sustain, measured from the last
+  // inference time, instead of spinning rAF at 60fps and blocking on await.
+  // Frames that have not changed are skipped, as is everything while the tab
+  // is hidden or a heavy on-demand operation (OCR/face/scene) is running.
+  async function loopTick() {
     if (!running) return;
     const now = performance.now();
-    if (now - lastDetect >= 100) {
-      lastDetect = now;
-      try { await detectOnce(false); } catch (e) { console.error(e); }
-    }
-    frameCount++;
     if (now - fpsTimer >= 1000) {
-      fpsBadge.textContent = frameCount + " fps";
-      frameCount = 0;
+      const fpsText = completedDetects + " fps";
+      if (fpsText !== lastFpsText) { lastFpsText = fpsText; fpsBadge.textContent = fpsText; }
+      completedDetects = 0;
       fpsTimer = now;
     }
-    rafId = requestAnimationFrame(loop);
+    if (!document.hidden && !detectSuspended && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      try { await detectOnce(false); } catch (e) { console.error(e); }
+    }
+    if (!running) return;
+    const delay = Math.min(900, Math.max(250, Math.round(lastDetectMs * 1.4)));
+    loopTimer = setTimeout(loopTick, delay);
+  }
+  function startLoop() {
+    clearTimeout(loopTimer);
+    lastVideoTime = -1;
+    if (running) loopTimer = setTimeout(loopTick, 0);
   }
 
   // --- Cloud scene description (Google Gemini) ---------------------------
   // Gives a natural Arabic description of anything in view, unlike the local
   // COCO-SSD model which only knows 80 classes. Falls back to local detection.
   const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+  let geminiWorkingModel = null;
   async function cloudDescribeScene() {
-    const c = buildCloudCanvas();
+    const c = buildCloudCanvas(1024);
     if (!c) throw new Error("الكاميرا غير جاهزة");
-    const dataUrl = c.toDataURL("image/jpeg", 0.8);
+    const dataUrl = c.toDataURL("image/jpeg", 0.75);
     const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
     const prompt = "أنت مساعد صوتي لكفيف. صف ما أمامه بالعربية الفصحى في جملة أو جملتين قصيرتين (بحد أقصى 40 كلمة). اذكر أهم الأشياء وأماكنها (أمام، يمين، يسار) وأي خطر محتمل. لا تبدأ بعبارة 'في الصورة' ولا تذكر أنك ذكاء اصطناعي.";
     const body = {
@@ -610,24 +760,33 @@
       generationConfig: { temperature: 0.3, maxOutputTokens: 180 },
     };
     let lastErr = null;
-    for (const modelName of GEMINI_MODELS) {
+    // Try the last model that worked first; after a timeout do not burn time
+    // retrying the other models (the network is the problem, not the model).
+    const modelOrder = geminiWorkingModel
+      ? [geminiWorkingModel, ...GEMINI_MODELS.filter((m) => m !== geminiWorkingModel)]
+      : GEMINI_MODELS;
+    for (const modelName of modelOrder) {
       try {
         const res = await withTimeout(fetch(
           "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent?key=" + encodeURIComponent(geminiKey.value.trim()),
           { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-        ), 25000, "gemini");
-        const j = await res.json();
+        ), 15000, "gemini");
+        const j = await res.json().catch(() => ({}));
         if (!res.ok) { lastErr = new Error((j.error && j.error.message) || ("HTTP " + res.status)); continue; }
         const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
         const text = parts.map((p) => p.text || "").join("").trim();
-        if (text) return text;
+        if (text) { geminiWorkingModel = modelName; return text; }
         lastErr = new Error("لم يصل وصف");
-      } catch (e) { lastErr = e; }
+      } catch (e) {
+        lastErr = e;
+        if (e && /Timeout/.test(e.message)) break;
+      }
     }
     throw lastErr || new Error("فشل وصف المشهد");
   }
 
   async function describeScene() {
+    detectSuspended = true;
     const key = geminiKey.value.trim();
     if (cloudScene.checked && key && navigator.onLine) {
       setStatus("وصف المشهد...", "");
@@ -642,6 +801,7 @@
         announce(text);
         setStatus(running ? "يعمل" : "جاهز", "ok");
         if (vibrate.checked) { if (navigator.vibrate) navigator.vibrate(60); else beep(900, 60); }
+        detectSuspended = false;
         return;
       } catch (e) {
         console.warn("cloud scene failed", e);
@@ -655,6 +815,7 @@
     }
     recent.clear();
     await detectOnce(true);
+    detectSuspended = false;
     setStatus(running ? "يعمل" : "جاهز", "ok");
   }
 
@@ -782,12 +943,12 @@
 
   // Online OCR (OCR.space): far better than Tesseract for Arabic and photos.
   // Falls back to the local engine automatically when offline or on error.
-  function buildCloudCanvas() {
+  function buildCloudCanvas(targetW) {
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || !vh) return null;
     const cropW = Math.round(vw * 0.96), cropH = Math.round(vh * 0.96);
     const sx = Math.round((vw - cropW) / 2), sy = Math.round((vh - cropH) / 2);
-    let scale = 1500 / cropW;
+    let scale = (targetW || 1280) / cropW;
     scale = Math.min(Math.max(scale, 1), 2);
     const w = Math.round(cropW * scale), h = Math.round(cropH * scale);
     const c = document.createElement("canvas");
@@ -837,6 +998,7 @@
     }
     if (ocrBusy) { speak("القراءة جارية بالفعل، انتظر.", true); return; }
     ocrBusy = true;
+    detectSuspended = true;
     setStatus("قراءة النص...", "");
     speak("جاري قراءة النص.", true);
     const clean = (s) => (s || "")
@@ -873,11 +1035,8 @@
       if (!text) {
         if (!tesseractLoaded) {
           addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>📝 تحميل محرك القراءة (أول مرة فقط)...</span>`);
-          // lazy load tesseract
-          const s = document.createElement("script");
-          s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-          document.head.appendChild(s);
-          await withTimeout(new Promise((res, rej) => { s.onload = res; s.onerror = rej; }), 20000, "tesseract script");
+          // lazy load tesseract (handlers attached before append, via helper)
+          await withTimeout(loadScriptOnce("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"), 20000, "tesseract script");
           tesseractLoaded = true;
         }
         const desiredLang = ocrLangSel.value || "ara+eng";
@@ -893,9 +1052,13 @@
           };
           try {
             // Language data is bundled in ./tessdata, so this is local and fast
-            // (the default CDN host is often slow or unreachable).
+            // (the default CDN host is often slow or unreachable). langPath must
+            // be ABSOLUTE (same-origin): a relative "tessdata" resolves against
+            // the CDN worker-script URL, 404s there, and the worker then hangs
+            // until the 45s timeout instead of failing fast.
+            const localLangPath = new URL("tessdata", document.baseURI).href;
             tesseractWorker = await withTimeout(
-              Tesseract.createWorker(desiredLang, 1, { langPath: "tessdata", gzip: true, logger }),
+              Tesseract.createWorker(desiredLang, 1, { langPath: localLangPath, gzip: true, logger }),
               45000, "ocr lang local"
             );
           } catch (e) {
@@ -916,7 +1079,7 @@
           } catch (e) { console.warn("ocr params", e); }
         }
         const canvas = buildOcrCanvas();
-        if (!canvas) { speak("الكاميرا غير جاهزة.", true); return; }
+        if (!canvas) { speak("الكاميرا غير جاهزة.", true); setStatus(running ? "يعمل" : "جاهز", "ok"); return; }
         const started = performance.now();
         let res = await withTimeout(tesseractWorker.recognize(canvas), 45000, "ocr");
         text = clean(res.data.text);
@@ -953,6 +1116,7 @@
       setStatus("خطأ", "warn");
     } finally {
       ocrBusy = false;
+      detectSuspended = false;
     }
   });
 
@@ -1037,15 +1201,15 @@
       return;
     }
     speak("جاري كشف اللون.", true);
-    const c = document.createElement("canvas");
-    c.width = video.videoWidth; c.height = video.videoHeight;
-    const cx = c.getContext("2d");
-    cx.drawImage(video, 0, 0);
-    // sample center 40x40
+    // Sample only the center 40x40 patch straight from the video (no full-frame copy).
     const size = 40;
-    const x = Math.max(0, (c.width - size) / 2 | 0);
-    const y = Math.max(0, (c.height - size) / 2 | 0);
-    const data = cx.getImageData(x, y, size, size).data;
+    const sx = Math.max(0, (video.videoWidth - size) / 2 | 0);
+    const sy = Math.max(0, (video.videoHeight - size) / 2 | 0);
+    const c = document.createElement("canvas");
+    c.width = size; c.height = size;
+    const cx = c.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(video, sx, sy, size, size, 0, 0, size, size);
+    const data = cx.getImageData(0, 0, size, size).data;
     let r=0,g=0,b=0,n=0;
     for (let i=0;i<data.length;i+=4){ r+=data[i]; g+=data[i+1]; b+=data[i+2]; n++; }
     r=Math.round(r/n); g=Math.round(g/n); b=Math.round(b/n);
@@ -1121,24 +1285,43 @@
   }
   async function loadFaceModels() {
     if (faceModelsLoaded) return faceCaps;
+    // Force face-api's bundled TF.js onto the CPU backend BEFORE loading any
+    // face model. Measured: its WebGL backend loops forever in shader linking
+    // ("attachShader: object does not belong to this context") and the
+    // detection promise never settles - standalone, and also on software
+    // WebGL. Switching to CPU only after such a failed WebGL attempt does not
+    // recover (the stuck task keeps running), so CPU must come first.
+    // COCO detection (window.tf) is unaffected and keeps its own backend.
+    // Face recognition is on-demand, so CPU latency is acceptable here.
+    try {
+      await faceapi.tf.setBackend("cpu");
+      await faceapi.tf.ready();
+      faceCpuBackend = faceapi.tf.getBackend() === "cpu";
+    } catch (e) { console.warn("face-api cpu backend failed", e && e.message); }
     faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
-    faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
+    // TinyFaceDetector is only a fallback: skip downloading it when SSD loaded.
+    if (!faceCaps.ssd) faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
     if (!faceCaps.ssd && !faceCaps.detector) throw new Error("تعذر تحميل نموذج كشف الوجه");
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector ${faceCaps.detector ? "✓" : "-"}</span>`);
-    faceCaps.landmarks = await loadNet(faceapi.nets.faceLandmark68Net, "landmarks");
+    // Landmarks / age-gender / recognition are independent: load them in parallel.
+    const loaded = await Promise.all([
+      loadNet(faceapi.nets.faceLandmark68Net, "landmarks"),
+      loadNet(faceapi.nets.ageGenderNet, "ageGender"),
+      loadNet(faceapi.nets.faceRecognitionNet, "recognition", 30000),
+    ]);
+    faceCaps.landmarks = loaded[0];
+    faceCaps.ageGender = loaded[1];
+    faceCaps.recognition = loaded[2];
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 landmarks ${faceCaps.landmarks ? "✓" : "✗"}</span>`);
-    faceCaps.ageGender = await loadNet(faceapi.nets.ageGenderNet, "ageGender");
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 age/gender ${faceCaps.ageGender ? "✓" : "✗"}</span>`);
-    faceCaps.recognition = await loadNet(faceapi.nets.faceRecognitionNet, "recognition", 30000);
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 recognition ${faceCaps.recognition ? "✓" : "✗"}</span>`);
-    // Warm up the GPU shaders on a tiny blank canvas. Without this the very first
-    // real detection can stall for several seconds on some devices.
-    try {
-      const warm = document.createElement("canvas");
-      warm.width = 160; warm.height = 160;
-      await withTimeout(faceapi.detectAllFaces(warm, faceDetectorOptions()), 8000, "warmup");
-    } catch (e) { console.warn("face warmup", e && e.message); }
+    // No warmup on purpose. The previous awaited warmup froze on software
+    // WebGL (SwiftShader shader compile blocks the main thread, so even its
+    // own timeout never fired), and a fire-and-forget warmup overlapping the
+    // first real detection corrupts TF.js's WebGL program cache ("attachShader:
+    // object does not belong to this context"). The first real detection pays
+    // the shader-compile cost once anyway, so warmup buys nothing.
     faceModelsLoaded = true;
     return faceCaps;
   }
@@ -1165,6 +1348,7 @@
     try { localStorage.setItem("see4me_faces", JSON.stringify(list)); } catch (e) {}
   }
   async function recognizeFaces() {
+    detectSuspended = true;
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بدء التعرف...</span>`);
     setStatus("جاري التعرف...", "");
     try {
@@ -1194,7 +1378,9 @@
       // ones so distant faces still have enough pixels.
       const vw = video.videoWidth, vh = video.videoHeight;
       let fw = vw, fh = vh;
-      const maxSide = 800;
+      // Smaller input on the CPU backend: SSD + landmarks + recognition at
+      // 800px can take very long there; 640px still detects faces fine.
+      const maxSide = faceCpuBackend ? 640 : 800;
       if (Math.max(vw, vh) > maxSide) {
         const k = maxSide / Math.max(vw, vh);
         fw = Math.round(vw * k); fh = Math.round(vh * k);
@@ -1212,7 +1398,7 @@
       if (faceCaps.landmarks) task = task.withFaceLandmarks();
       if (faceCaps.ageGender) task = task.withAgeAndGender();
       if (faceCaps.landmarks && faceCaps.recognition) task = task.withFaceDescriptors();
-      const detections = await withTimeout(task, 20000, "detect");
+      const detections = await withTimeout(task, faceCpuBackend ? 40000 : 20000, "detect");
 
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 وجوه: ${detections.length}</span>`);
       if (!detections.length) {
@@ -1265,6 +1451,8 @@
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 خطأ: ${e && e.message ? e.message : e}</span>`);
       speak("خطأ في التعرف: " + (e && e.message ? e.message : ""), true);
       setStatus("خطأ", "warn");
+    } finally {
+      detectSuspended = false;
     }
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);
@@ -1368,9 +1556,9 @@
   updateAriaLabels();
 
   function hasVoiceFor(lang) {
-    const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+    if (!cachedVoices.length) refreshVoices();
     const code = lang.split("-")[0];
-    return voices.some(v => v.lang === lang || v.lang.startsWith(code));
+    return cachedVoices.some(v => v.lang === lang || v.lang.startsWith(code));
   }
   function updateVoiceStatus() {
     const badge = document.getElementById("voiceBadge");
@@ -1379,7 +1567,7 @@
     badge.className = "badge " + (ok ? "ok" : "warn");
   }
   if ("speechSynthesis" in window) {
-    window.speechSynthesis.onvoiceschanged = () => { warnedNoVoice = false; updateVoiceStatus(); };
+    window.speechSynthesis.onvoiceschanged = () => { warnedNoVoice = false; refreshVoices(); updateVoiceStatus(); };
   }
   langSel.addEventListener("change", updateVoiceStatus);
   updateVoiceStatus();
@@ -1415,6 +1603,14 @@
 
   setStatus("جاهز", "");
   speak("See4Me جاهز. اضغط ابدأ.", false);
+
+  // Preload the detection libraries while the browser is idle so pressing
+  // Start later finds them ready. Clicking Start earlier just joins the
+  // same in-flight load (see ensureDetectionLibs).
+  const scheduleIdle = window.requestIdleCallback
+    ? (cb) => window.requestIdleCallback(cb, { timeout: 4000 })
+    : (cb) => setTimeout(cb, 2500);
+  scheduleIdle(() => { ensureDetectionLibs().catch(() => {}); });
 })();
 </script>
 </body>
