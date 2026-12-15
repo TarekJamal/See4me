@@ -219,7 +219,7 @@
   "use strict";
 
   // Bump this together with the service-worker CACHE version on every change.
-  const APP_VERSION = "1.3.1";
+  const APP_VERSION = "1.3.2";
   window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
@@ -1298,12 +1298,19 @@
       await faceapi.tf.ready();
       faceCpuBackend = faceapi.tf.getBackend() === "cpu";
     } catch (e) { console.warn("face-api cpu backend failed", e && e.message); }
-    faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
-    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
-    // TinyFaceDetector is only a fallback: skip downloading it when SSD loaded.
-    if (!faceCaps.ssd) faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
+    // TinyFaceDetector @416 is the primary detector on the CPU backend:
+    // measured end-to-end (detect+landmarks+age/gender+descriptor, real face
+    // photo) ~3s steady vs ~12s for SSD, and it reliably finds a face that is
+    // in front of the camera. SSD (5.6MB) is loaded lazily only as a second
+    // opinion when Tiny finds no face or only a small/distant one (see
+    // recognizeFaces), so the common case also skips that download entirely.
+    faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
+    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector(Tiny) ${faceCaps.detector ? "✓" : "✗"}</span>`);
+    if (!faceCaps.detector) {
+      faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
+      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
+    }
     if (!faceCaps.ssd && !faceCaps.detector) throw new Error("تعذر تحميل نموذج كشف الوجه");
-    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector ${faceCaps.detector ? "✓" : "-"}</span>`);
     // Landmarks / age-gender / recognition are independent: load them in parallel.
     const loaded = await Promise.all([
       loadNet(faceapi.nets.faceLandmark68Net, "landmarks"),
@@ -1392,13 +1399,50 @@
       canvas.width = fw;
       canvas.height = fh;
       canvas.getContext("2d").drawImage(video, 0, 0, fw, fh);
-      addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (${faceCaps.ssd ? "SSD" : "Tiny"})</span>`);
-      const opts = faceDetectorOptions();
-      let task = faceapi.detectAllFaces(canvas, opts);
-      if (faceCaps.landmarks) task = task.withFaceLandmarks();
-      if (faceCaps.ageGender) task = task.withAgeAndGender();
-      if (faceCaps.landmarks && faceCaps.recognition) task = task.withFaceDescriptors();
-      const detections = await withTimeout(task, faceCpuBackend ? 40000 : 20000, "detect");
+      // Two-stage detection: Tiny @416 first (fast on CPU). Only when it finds
+      // no face, or only a small/distant one (box < 18% of frame width, the
+      // same threshold used below for the "move closer" hint), run SSD as a
+      // second opinion - loaded lazily on first need. A close/medium face
+      // therefore finishes with Tiny alone (~4x faster end-to-end than SSD),
+      // while hard cases keep SSD accuracy. If SSD also finds nothing there,
+      // any small Tiny detection is kept.
+      const chainTask = (opts) => {
+        let t = faceapi.detectAllFaces(canvas, opts);
+        if (faceCaps.landmarks) t = t.withFaceLandmarks();
+        if (faceCaps.ageGender) t = t.withAgeAndGender();
+        if (faceCaps.landmarks && faceCaps.recognition) t = t.withFaceDescriptors();
+        return t;
+      };
+      const biggestBoxW = (ds) => Math.max(0, ...ds.map((d) => ((d.detection && d.detection.box) ? d.detection.box.width : (d.box ? d.box.width : 0)) || 0));
+      let detections = [];
+      if (faceCaps.detector) {
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (Tiny)</span>`);
+        try {
+          detections = await withTimeout(
+            chainTask(new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 })),
+            faceCpuBackend ? 25000 : 20000, "detect-tiny"
+          );
+        } catch (e) { console.warn("tiny detect failed", e && e.message); }
+        if (!detections.length || biggestBoxW(detections) < fw * 0.18) {
+          if (!faceCaps.ssd) {
+            addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بحث أدق بـSSD (تحميل النموذج)...</span>`);
+            faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
+            addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
+          }
+          if (faceCaps.ssd) {
+            try {
+              const d2 = await withTimeout(
+                chainTask(new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 20 })),
+                faceCpuBackend ? 40000 : 20000, "detect-ssd"
+              );
+              if (d2.length) detections = d2;
+            } catch (e) { console.warn("ssd second opinion failed", e && e.message); }
+          }
+        }
+      } else {
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (SSD)</span>`);
+        detections = await withTimeout(chainTask(faceDetectorOptions()), faceCpuBackend ? 40000 : 20000, "detect");
+      }
 
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 وجوه: ${detections.length}</span>`);
       if (!detections.length) {
