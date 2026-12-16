@@ -219,7 +219,7 @@
   "use strict";
 
   // Bump this together with the service-worker CACHE version on every change.
-  const APP_VERSION = "1.3.3";
+  const APP_VERSION = "1.3.4";
   window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
@@ -1235,10 +1235,13 @@
   ];
   // Models are bundled locally in ./models (fast, offline, no CORS/network issues).
   // Remote hosts are only a fallback.
+  // Local first, one remote mirror second. The former third host
+  // (raw.githubusercontent.com) was dropped: when local models are missing
+  // from the deploy, each net used to burn sequential 12-30s timeouts across
+  // three hosts - minutes of silent "recognizing" on a slow connection.
   const FACE_MODEL_HOSTS = [
     "models",
     "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights",
-    "https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights",
   ];
   function withTimeout(promise, ms, label) {
     return Promise.race([
@@ -1301,45 +1304,93 @@
     }
     return faceModelsPromise;
   }
+  // Probe the WebGL backend with the same op kinds the detectors use
+  // (canvas upload + conv + matmul), before any model is loaded. Measured:
+  // setBackend('webgl') can silently stay on CPU, and a full WebGL detection
+  // can loop forever in shader linking - a tiny probe that fails/times out
+  // is far cheaper than a stuck detection task, and falling back to CPU
+  // *before* loading nets is the recoverable point (switching after a
+  // failed detection does not recover). A failed probe is remembered in
+  // localStorage so later clicks go straight to CPU.
+  async function probeFaceWebgl() {
+    const ftf = faceapi.tf;
+    const fromPixels = (ftf.browser && ftf.browser.fromPixels) || ftf.fromPixels;
+    if (!fromPixels || !ftf.conv2d || !ftf.matMul) throw new Error("probe ops missing");
+    const c = document.createElement("canvas");
+    c.width = 96; c.height = 96;
+    const cx = c.getContext("2d");
+    cx.fillStyle = "#808080"; cx.fillRect(0, 0, 96, 96);
+    const t = ftf.tidy(() => {
+      const x = fromPixels(c).expandDims(0).toFloat();
+      return ftf.conv2d(x, ftf.ones([3, 3, 3, 4]), 1, "same");
+    });
+    await t.data();
+    t.dispose();
+    const m = ftf.tidy(() => ftf.matMul(ftf.tensor2d([[1, 2], [3, 4]]), ftf.tensor2d([[1, 2], [3, 4]])));
+    await m.data();
+    m.dispose();
+  }
+  function markFaceGpuBroken() {
+    try { localStorage.setItem("see4me_face_gpu_broken", "1"); } catch (e) {}
+  }
+  async function chooseFaceBackend() {
+    faceCpuBackend = true;
+    const ftf = faceapi && faceapi.tf;
+    if (!ftf || !ftf.setBackend) return;
+    let gpuBroken = false;
+    try { gpuBroken = localStorage.getItem("see4me_face_gpu_broken") === "1"; } catch (e) {}
+    if (!gpuBroken) {
+      try {
+        await withTimeout((async () => { await ftf.setBackend("webgl"); await ftf.ready(); })(), 8000, "face webgl backend");
+        if (ftf.getBackend() === "webgl") {
+          await withTimeout(probeFaceWebgl(), 6000, "face webgl probe");
+          faceCpuBackend = false;
+          console.warn("face-api using webgl backend (probe passed)");
+        }
+      } catch (e) {
+        console.warn("face webgl probe failed, using cpu", e && e.message);
+        markFaceGpuBroken();
+      }
+    }
+    if (faceCpuBackend) {
+      try {
+        await withTimeout(ftf.setBackend("cpu"), 8000, "face cpu backend");
+        await ftf.ready();
+        faceCpuBackend = ftf.getBackend() === "cpu";
+      } catch (e) { console.warn("face-api cpu backend failed", e && e.message); }
+    }
+  }
   async function doLoadFaceModels() {
     if (faceModelsLoaded) return faceCaps;
-    // Force face-api's bundled TF.js onto the CPU backend BEFORE loading any
-    // face model. Measured: its WebGL backend loops forever in shader linking
-    // ("attachShader: object does not belong to this context") and the
-    // detection promise never settles - standalone, and also on software
-    // WebGL. Switching to CPU only after such a failed WebGL attempt does not
-    // recover (the stuck task keeps running), so CPU must come first.
-    // COCO detection (window.tf) is unaffected and keeps its own backend.
-    // Face recognition is on-demand, so CPU latency is acceptable here.
-    try {
-      await faceapi.tf.setBackend("cpu");
-      await faceapi.tf.ready();
-      faceCpuBackend = faceapi.tf.getBackend() === "cpu";
-    } catch (e) { console.warn("face-api cpu backend failed", e && e.message); }
-    // TinyFaceDetector @416 is the primary detector on the CPU backend:
-    // measured end-to-end (detect+landmarks+age/gender+descriptor, real face
-    // photo) ~3s steady vs ~12s for SSD, and it reliably finds a face that is
-    // in front of the camera. SSD (5.6MB) is loaded lazily only as a second
-    // opinion when Tiny finds no face or only a small/distant one (see
-    // recognizeFaces), so the common case also skips that download entirely.
-    faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 12000);
+    // Backend choice BEFORE any net loads (see chooseFaceBackend): WebGL
+    // only if a tiny probe passes on this device, otherwise CPU. All stage
+    // timeouts are enforced with withTimeout so a failure surfaces as a
+    // spoken error instead of an endless "recognizing".
+    await chooseFaceBackend();
+    // TinyFaceDetector is the primary detector (@416 on CPU, @512 on GPU):
+    // measured end-to-end (detect+landmarks+descriptor, real face photo)
+    // ~3s steady vs ~12s for SSD on CPU, and it reliably finds a face that
+    // is in front of the camera. SSD (5.6MB) is loaded lazily only as a
+    // second opinion when Tiny finds no face or only a small/distant one
+    // (see recognizeFaces), so the common case also skips that download.
+    // The age/gender net is no longer loaded at all: it cost a model load,
+    // a per-face forward pass and first-run compile time on every
+    // recognition, for secondary info - core recognition comes first.
+    faceCaps.detector = await loadNet(faceapi.nets.tinyFaceDetector, "detector", 10000);
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 detector(Tiny) ${faceCaps.detector ? "✓" : "✗"}</span>`);
     if (!faceCaps.detector) {
-      faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
+      faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 20000);
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
     }
     if (!faceCaps.ssd && !faceCaps.detector) throw new Error("تعذر تحميل نموذج كشف الوجه");
-    // Landmarks / age-gender / recognition are independent: load them in parallel.
+    // Landmarks / recognition are independent: load them in parallel.
     const loaded = await Promise.all([
-      loadNet(faceapi.nets.faceLandmark68Net, "landmarks"),
-      loadNet(faceapi.nets.ageGenderNet, "ageGender"),
-      loadNet(faceapi.nets.faceRecognitionNet, "recognition", 30000),
+      loadNet(faceapi.nets.faceLandmark68Net, "landmarks", 10000),
+      loadNet(faceapi.nets.faceRecognitionNet, "recognition", 20000),
     ]);
     faceCaps.landmarks = loaded[0];
-    faceCaps.ageGender = loaded[1];
-    faceCaps.recognition = loaded[2];
+    faceCaps.recognition = loaded[1];
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 landmarks ${faceCaps.landmarks ? "✓" : "✗"}</span>`);
-    addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 age/gender ${faceCaps.ageGender ? "✓" : "✗"}</span>`);
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 recognition ${faceCaps.recognition ? "✓" : "✗"}</span>`);
     // No warmup on purpose. The previous awaited warmup froze on software
     // WebGL (SwiftShader shader compile blocks the main thread, so even its
@@ -1422,11 +1473,15 @@
         await withTimeout(new Promise((res) => { const check = () => { if (video.videoWidth) res(); else setTimeout(check, 100); }; check(); }), 6000, "first frame").catch(() => {});
       }
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 تحميل models...</span>`);
-      speak("جاري التعرف على الوجه.", true);
+      // Stage progress (status + speech): without this a slow load left the
+      // badge on "recognizing" and the (blind) user in silence for minutes.
+      setStatus("تحميل نماذج الوجه...", "");
+      speak("جاري التعرف على الوجه. جاري تحميل النماذج.", true);
       await loadFaceApi();
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 face-api loaded</span>`);
       await loadFaceModels();
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 models loaded</span>`);
+      setStatus("كشف الوجه...", "");
 
       // Downscale big frames (1080p+) to keep detection fast, and upscale small
       // ones so distant faces still have enough pixels.
@@ -1461,7 +1516,6 @@
       const chainTask = (opts) => {
         let t = faceapi.detectAllFaces(canvas, opts);
         if (faceCaps.landmarks) t = t.withFaceLandmarks();
-        if (faceCaps.ageGender) t = t.withAgeAndGender();
         if (faceCaps.landmarks && faceCaps.recognition) t = t.withFaceDescriptors();
         return t;
       };
@@ -1471,10 +1525,11 @@
       const runSsdSecondOpinion = async () => {
         if (!faceCaps.ssd) {
           addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بحث أدق بـSSD (تحميل النموذج)...</span>`);
-          faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
+          faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 20000);
           addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
         }
         if (!faceCaps.ssd) return null;
+        setStatus("بحث أدق بالوجه...", "");
         try {
           return await withTimeout(
             chainTask(new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 20 })),
@@ -1485,10 +1540,11 @@
       let detections = [];
       if (faceCaps.detector) {
         addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (Tiny)</span>`);
+        setStatus("كشف الوجه...", "");
         let tinyError = null;
         try {
           detections = await withTimeout(
-            chainTask(new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 })),
+            chainTask(new faceapi.TinyFaceDetectorOptions({ inputSize: faceCpuBackend ? 416 : 512, scoreThreshold: 0.5 })),
             faceCpuBackend ? 40000 : 20000, "detect-tiny"
           );
         } catch (e) { tinyError = e; console.warn("tiny detect failed", e && e.message); }
@@ -1568,6 +1624,9 @@
       setStatus("جاهز", "ok");
     } catch (e) {
       console.error("recognizeFaces error:", e);
+      // A GPU-path failure (timeout/shader) must not be retried next click:
+      // remember it and go straight to CPU from now on.
+      if (!faceCpuBackend) markFaceGpuBroken();
       addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 خطأ: ${e && e.message ? e.message : e}</span>`);
       speak("خطأ في التعرف: " + (e && e.message ? e.message : ""), true);
       setStatus("خطأ", "warn");
