@@ -219,7 +219,7 @@
   "use strict";
 
   // Bump this together with the service-worker CACHE version on every change.
-  const APP_VERSION = "1.3.2";
+  const APP_VERSION = "1.3.3";
   window.__SEE4ME_VERSION = APP_VERSION;
 
   const AR = {
@@ -429,9 +429,12 @@
   // setTimeout-based timeout never fires while the thread is blocked.
   // Such environments use the CPU backend from the start instead.
   let preferCpuBackend = false;
-  // face-api runs on its OWN bundled TF.js copy (faceapi.tf, separate from
-  // window.tf above) and is forced onto CPU - see loadFaceModels.
+  // face-api is forced onto the CPU backend (see loadFaceModels). Measured:
+  // after face-api.js loads it may share/adopt the page TF engine, so forcing
+  // CPU there can also switch COCO's backend - cocoBackend records COCO's
+  // backend so recognizeFaces can restore it afterwards.
   let faceCpuBackend = false;
+  let cocoBackend = "webgl";
   function isSoftwareWebGL() {
     try {
       const c = document.createElement("canvas");
@@ -492,6 +495,7 @@
               try { await tf.setBackend("cpu"); await tf.ready(); } catch (e2) { console.warn("cpu backend failed", e2 && e2.message); throw e2; }
             }
           }
+          try { cocoBackend = tf.getBackend(); } catch (e) {}
           await loadModel();
           return true;
         } catch (e) {
@@ -1283,7 +1287,21 @@
     }
     return false;
   }
+  // Single-flight: concurrent callers (double-tap on the face button, voice
+  // command while loading) must join the same load instead of racing several
+  // parallel model loads and tensor allocations.
+  let faceModelsPromise = null;
   async function loadFaceModels() {
+    if (faceModelsLoaded) return faceCaps;
+    if (!faceModelsPromise) {
+      faceModelsPromise = doLoadFaceModels().then(
+        (r) => { faceModelsPromise = null; return r; },
+        (e) => { faceModelsPromise = null; throw e; }
+      );
+    }
+    return faceModelsPromise;
+  }
+  async function doLoadFaceModels() {
     if (faceModelsLoaded) return faceCaps;
     // Force face-api's bundled TF.js onto the CPU backend BEFORE loading any
     // face model. Measured: its WebGL backend loops forever in shader linking
@@ -1332,6 +1350,28 @@
     faceModelsLoaded = true;
     return faceCaps;
   }
+  // Free every face net's tensors after each recognition. Measured on CPU:
+  // all face nets together hold ~370 extra tensors / ~46MB of tensor buffers
+  // (recognition ~21MB, SSD ~21MB) on top of COCO - disposing returned the
+  // engine exactly to its pre-face counts. Weights reload from the service
+  // worker cache on the next use, descriptors already extracted stay valid
+  // (saveFaceFlow only needs the copied Float32Array + localStorage).
+  let faceBusy = false;
+  function disposeFaceNets() {
+    if (!window.faceapi || !faceapi.nets) return;
+    const pairs = [
+      [faceapi.nets.tinyFaceDetector, "detector"],
+      [faceapi.nets.ssdMobilenetv1, "ssd"],
+      [faceapi.nets.faceLandmark68Net, "landmarks"],
+      [faceapi.nets.ageGenderNet, "ageGender"],
+      [faceapi.nets.faceRecognitionNet, "recognition"],
+    ];
+    for (const [net, key] of pairs) {
+      try { if (net && net.isLoaded && net.dispose) net.dispose(); } catch (e) { console.warn("face net dispose", key, e && e.message); }
+      faceCaps[key] = false;
+    }
+    faceModelsLoaded = false;
+  }
   let lastFaceDescriptor = null; // descriptor of the last unknown face seen
   function getKnownFaces() {
     try { return JSON.parse(localStorage.getItem("see4me_faces") || "[]"); } catch (e) { return []; }
@@ -1355,6 +1395,13 @@
     try { localStorage.setItem("see4me_faces", JSON.stringify(list)); } catch (e) {}
   }
   async function recognizeFaces() {
+    // Re-entrancy guard: a second tap while a (slow, CPU) recognition is
+    // running previously started a parallel detection on the same engine -
+    // doubled memory, contention, and apparent hangs.
+    if (faceBusy) { speak("التعرف على الوجه جارٍ بالفعل. انتظر قليلاً.", true); return; }
+    faceBusy = true;
+    const faceBtnEl = document.getElementById("faceBtn");
+    if (faceBtnEl) faceBtnEl.disabled = true;
     detectSuspended = true;
     addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بدء التعرف...</span>`);
     setStatus("جاري التعرف...", "");
@@ -1384,6 +1431,11 @@
       // Downscale big frames (1080p+) to keep detection fast, and upscale small
       // ones so distant faces still have enough pixels.
       const vw = video.videoWidth, vh = video.videoHeight;
+      if (!vw || !vh) {
+        addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 الكاميرا غير جاهزة بعد</span>`);
+        speak("الكاميرا غير جاهزة بعد. حاول مرة أخرى.", true);
+        return;
+      }
       let fw = vw, fh = vh;
       // Smaller input on the CPU backend: SSD + landmarks + recognition at
       // 800px can take very long there; 640px still detects faces fine.
@@ -1414,30 +1466,54 @@
         return t;
       };
       const biggestBoxW = (ds) => Math.max(0, ...ds.map((d) => ((d.detection && d.detection.box) ? d.detection.box.width : (d.box ? d.box.width : 0)) || 0));
+      // SSD second opinion, shared by both retry reasons below. Lazy-loaded
+      // (5.6MB) on first need and disposed again in the finally block.
+      const runSsdSecondOpinion = async () => {
+        if (!faceCaps.ssd) {
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بحث أدق بـSSD (تحميل النموذج)...</span>`);
+          faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
+          addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
+        }
+        if (!faceCaps.ssd) return null;
+        try {
+          return await withTimeout(
+            chainTask(new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 20 })),
+            faceCpuBackend ? 40000 : 20000, "detect-ssd"
+          );
+        } catch (e) { console.warn("ssd second opinion failed", e && e.message); return null; }
+      };
       let detections = [];
       if (faceCaps.detector) {
         addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (Tiny)</span>`);
+        let tinyError = null;
         try {
           detections = await withTimeout(
             chainTask(new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 })),
-            faceCpuBackend ? 25000 : 20000, "detect-tiny"
+            faceCpuBackend ? 40000 : 20000, "detect-tiny"
           );
-        } catch (e) { console.warn("tiny detect failed", e && e.message); }
-        if (!detections.length || biggestBoxW(detections) < fw * 0.18) {
-          if (!faceCaps.ssd) {
-            addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 بحث أدق بـSSD (تحميل النموذج)...</span>`);
-            faceCaps.ssd = await loadNet(faceapi.nets.ssdMobilenetv1, "ssd", 30000);
-            addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 ssd ${faceCaps.ssd ? "✓" : "✗"}</span>`);
+        } catch (e) { tinyError = e; console.warn("tiny detect failed", e && e.message); }
+        // A timed-out Tiny task keeps running in the background (measured:
+        // it then raced the SSD stage, doubling CPU/memory). Abort the whole
+        // recognition instead of starting SSD on top of the zombie task; the
+        // finally block disposes the nets so the next attempt starts clean.
+        if (tinyError && /Timeout/.test(tinyError.message || "")) throw tinyError;
+        let wantSsd = !detections.length || biggestBoxW(detections) < fw * 0.18;
+        // Identity retry: Tiny found a face but its descriptor matches none
+        // of the saved people. Tiny boxes can be loose, which hurts the
+        // descriptor; give SSD's tighter box one chance to match before
+        // reporting the person as unknown. Only when saved faces exist.
+        if (!wantSsd && detections.length && faceCaps.landmarks && faceCaps.recognition) {
+          const knownNow = getKnownFaces();
+          if (knownNow.length) {
+            const anyMatch = detections.some((d) => d.descriptor && knownNow.some((k) => {
+              try { return faceapi.euclideanDistance(d.descriptor, new Float32Array(k.descriptor)) < 0.6; } catch (e) { return false; }
+            }));
+            if (!anyMatch) wantSsd = true;
           }
-          if (faceCaps.ssd) {
-            try {
-              const d2 = await withTimeout(
-                chainTask(new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5, maxResults: 20 })),
-                faceCpuBackend ? 40000 : 20000, "detect-ssd"
-              );
-              if (d2.length) detections = d2;
-            } catch (e) { console.warn("ssd second opinion failed", e && e.message); }
-          }
+        }
+        if (wantSsd) {
+          const d2 = await runSsdSecondOpinion();
+          if (d2 && d2.length) detections = d2;
         }
       } else {
         addLog(`<span class='time'>${new Date().toLocaleTimeString()}</span> <span class='item'>👤 كشف الوجوه... (SSD)</span>`);
@@ -1496,7 +1572,21 @@
       speak("خطأ في التعرف: " + (e && e.message ? e.message : ""), true);
       setStatus("خطأ", "warn");
     } finally {
+      // Free the face nets and restore COCO's backend, whatever happened
+      // above. Without this the (shared) engine stayed on CPU after the
+      // first face use - COCO inference, tensor buffers (~46MB extra) and
+      // the whole app stayed slow/heavy until reload.
+      try { disposeFaceNets(); } catch (e) { console.warn("disposeFaceNets", e && e.message); }
+      try {
+        if (window.tf && cocoBackend && tf.getBackend() !== cocoBackend) {
+          await tf.setBackend(cocoBackend);
+          await tf.ready();
+        }
+      } catch (e) { console.warn("restore coco backend", e && e.message); }
       detectSuspended = false;
+      faceBusy = false;
+      const faceBtnEl2 = document.getElementById("faceBtn");
+      if (faceBtnEl2) faceBtnEl2.disabled = false;
     }
   }
   document.getElementById("faceBtn").addEventListener("click", recognizeFaces);

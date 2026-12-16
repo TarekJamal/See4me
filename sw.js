@@ -1,4 +1,4 @@
-const CACHE = "see4me-v40";
+const CACHE = "see4me-v41";
 // Only the tiny shell is precached. Everything else (face/Tesseract models,
 // TF.js libraries, COCO weights) is cached at runtime on first use and then
 // served cache-first, so first load no longer downloads ~13MB of models the
